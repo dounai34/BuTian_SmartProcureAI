@@ -2,12 +2,13 @@ export async function request(path, key, body, method = body === undefined ? 'GE
   const headers = { Authorization: 'Bearer ' + key }
   const form = body instanceof FormData
   if (body !== undefined && !form) headers['Content-Type'] = 'application/json'
-  const repeatable = !form && (method === 'PUT' && /^\/requirement-versions\/[^/]+$/.test(path) || method === 'POST' && (
+  const repeatable = !form && (method === 'PUT' && /^\/(?:projects|requirement-versions)\/[^/]+$/.test(path) || method === 'POST' && (
     /^\/projects(?:\/[^/]+\/(?:requirement-versions|quotations|evaluation-runs|risk-review-runs|approval-tasks|policy-versions))?$/.test(path)
     || /^\/(?:quotations\/[^/]+\/versions|evaluation-runs\/[^/]+\/reviews|(?:risk-review-runs|approval-tasks)\/[^/]+\/decisions|organization\/policy-versions)$/.test(path)
     || /^\/attachments\/[^/]+\/confirm-quotation$/.test(path)
     || /^\/requirement-versions\/[^/]+\/copy$/.test(path)
     || /^\/approval-tasks\/[^/]+\/withdraw$/.test(path)
+    || /^\/quotations\/[^/]+\/void$/.test(path)
     || /^\/supplier-master\/[^/]+\/(?:fulfillment|qualifications\/[^/]+\/(?:renew|revoke))$/.test(path)
   ))
   if (repeatable && globalThis.crypto?.randomUUID) headers['Idempotency-Key'] = crypto.randomUUID()

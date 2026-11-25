@@ -16,6 +16,7 @@ from app.modules.compliance.import_models import PolicyImport
 from app.modules.compliance.models import PolicyClause, PolicyVersion, RiskDecision, RiskRun
 from app.modules.compliance.retrieval import embedding_configuration
 from app.modules.compliance.schemas import PolicyCreate, RiskCreate, RiskDecisionCreate
+from app.modules.documents.materials import lock_materials
 from app.modules.documents.models import Attachment, ParseJob
 from app.modules.evaluation.matcher import model_configuration
 from app.modules.evaluation.rules import REVIEWABLE_DOCUMENT_STATES
@@ -200,10 +201,19 @@ class ComplianceService:
         return run
 
     def start(self, project_id: UUID, body: RiskCreate):
-        self.project(project_id)
+        project = self.project(project_id)
+        lock_materials(self.db, project_id)
+        self.db.refresh(project)
         source = EvaluationService(self.db, self.actor).get_run(body.evaluation_run_id)
         if source.project_id != project_id or source.status != "COMPLETED":
             raise HTTPException(409, "请选择当前项目中已完成的供应商评估")
+        if project.category_revision != source.snapshot.get("category_revision", 1):
+            raise HTTPException(409, "项目品类已变化，请先重新评估")
+        quotes = self.projects.list_quotations(project_id, active_only=True)
+        current = {str(quote.versions[-1].id) for quote in quotes}
+        captured = {row["quotation_version_id"] for row in source.snapshot["candidates"]}
+        if current != captured:
+            raise HTTPException(409, "有效报价已变化，请先重新评估")
 
         model = model_configuration() if body.use_model else None
         embedding = embedding_configuration() if body.use_model and self.db.bind.dialect.name == "postgresql" else None
@@ -248,6 +258,7 @@ class ComplianceService:
 
         snapshot = {
             "captured_at": now.isoformat(), "as_of": as_of.isoformat(), "retrieval_version": "m4-1",
+            "project_category": project.category, "category_revision": project.category_revision,
             "model": model.profile() if model else None, "embedding": embedding.profile() if embedding else None,
             "clauses": clauses, "candidates": list(candidates.values()),
         }

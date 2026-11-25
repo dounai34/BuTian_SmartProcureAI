@@ -32,7 +32,8 @@ const position = computed(() => flow.value ? Math.max(0, stages.findIndex(item =
 const tagType = computed(() => ['COMPLETED', 'APPROVAL_READY'].includes(flow.value?.stage) ? 'success'
   : ['REJECTED', 'EVALUATION_FAILED', 'RISK_FAILED'].includes(flow.value?.stage) ? 'danger' : 'warning')
 const convenience = computed(() => props.project.requirements.find(row => row.published_at)?.constraints)
-const quoteVersions = computed(() => props.project.quotations.map(row => ({ name: row.supplier_name, version: row.versions.at(-1) })))
+const quoteVersions = computed(() => props.project.quotations.filter(row => !row.voided_at)
+  .map(row => ({ name: row.supplier_name, version: row.versions.at(-1) })))
 let timer
 let reading = false
 

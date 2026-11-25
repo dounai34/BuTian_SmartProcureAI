@@ -24,7 +24,8 @@ from app.modules.evaluation.models import EvaluationRun
 from app.modules.evaluation.rules import REVIEWABLE_DOCUMENT_STATES
 from app.modules.evaluation.schemas import EvaluationCreate
 from app.modules.evaluation.service import EvaluationService
-from app.modules.procurement.models import Project, Quotation, RequirementVersion
+from app.modules.procurement.models import Project, RequirementVersion
+from app.modules.procurement.repository import ProcurementRepository
 from app.modules.procurement.workflow_models import ProjectWorkflow, ProjectWorkflowRevision
 
 
@@ -138,7 +139,7 @@ def restart_for_materials(db, flow, actor, stage):
     flow.approval_task_id = None
     record_event(db, actor, "PROJECT_WORKFLOW_MATERIALS_CHANGED", flow.id, project_id=flow.project_id,
                  detail={"restart": stage})
-    return ("QUEUED", "需求或报价材料已更新，准备重新评估") if stage == "evaluation" else ("QUEUED", "合同材料已更新，准备重新审查")
+    return ("QUEUED", "项目品类、需求或报价资料已更新，准备重新评估") if stage == "evaluation" else ("QUEUED", "合同材料已更新，准备重新审查")
 
 
 def coordinate(db, flow, actor):
@@ -157,10 +158,18 @@ def coordinate(db, flow, actor):
     requirement = db.scalar(select(RequirementVersion.id).where(
         RequirementVersion.project_id == flow.project_id, RequirementVersion.published_at.is_not(None),
     ).order_by(RequirementVersion.version.desc()).limit(1))
-    quotes = db.scalars(select(Quotation).where(Quotation.project_id == flow.project_id)).all()
+    quotes = ProcurementRepository(db).list_quotations(flow.project_id, active_only=True)
     versions = {quote.versions[-1].id for quote in quotes if quote.versions}
+    evaluation = db.get(EvaluationRun, flow.evaluation_run_id) if flow.evaluation_run_id else None
+    if evaluation is not None:
+        pinned = {item["quotation_version_id"] for item in evaluation.snapshot["candidates"]}
+        project = db.get(Project, flow.project_id)
+        if (evaluation.snapshot["requirement_version_id"] != str(requirement)
+                or pinned != {str(value) for value in versions}
+                or evaluation.snapshot.get("category_revision", 1) != project.category_revision):
+            return restart_for_materials(db, flow, actor, "evaluation")
     if not requirement or not versions:
-        return "PREPARE", "等待发布采购需求和登记报价"
+        return "PREPARE", "等待发布采购需求和登记有效报价"
 
     materials = latest_materials(db, versions)
     if flow.evaluation_run_id is None:
@@ -181,10 +190,6 @@ def coordinate(db, flow, actor):
             flow.evaluation_run_id = evaluation.id
         return "EVALUATING", "已提交材料快照，等待供应商评估"
 
-    evaluation = db.get(EvaluationRun, flow.evaluation_run_id)
-    pinned = {item["quotation_version_id"] for item in evaluation.snapshot["candidates"]}
-    if evaluation.snapshot["requirement_version_id"] != str(requirement) or pinned != {str(value) for value in versions}:
-        return restart_for_materials(db, flow, actor, "evaluation")
     if quotation_materials(materials, evaluation.snapshot):
         return restart_for_materials(db, flow, actor, "evaluation")
     if flow.risk_run_id and contract_changes(materials, db.get(RiskRun, flow.risk_run_id).snapshot):

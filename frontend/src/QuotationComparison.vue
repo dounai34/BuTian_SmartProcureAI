@@ -13,15 +13,14 @@ const matrix = ref(null)
 const mode = ref('matrix')
 const labelsByStatus = { MATCHED: '已对齐', NO_DETAIL: '无标准明细', MISSING: '缺项', AMBIGUOUS: '多条候选，待核', UNKNOWN: '数量或单位待核', UNIT_MISMATCH: '单位不一致', SHORT: '数量不足' }
 const versions = computed(() => props.quotations.flatMap(quote =>
-  [...quote.versions].reverse().map(version => ({ ...version, supplier: quote.supplier_name })),
+  [...quote.versions].reverse().map(version => ({ ...version, supplier: quote.supplier_name, voided: !!quote.voided_at })),
 ))
-const labels = row => row.supplier + ' · V' + row.version
+const labels = row => row.supplier + ' · V' + row.version + (row.voided ? '（报价已作废）' : '')
 
 function show() {
   mode.value = props.hasRequirement ? 'matrix' : 'raw'
   matrix.value = null
-  const latest = props.quotations.slice(0, 2).map(quote => quote.versions.at(-1)?.id).filter(Boolean)
-  ids.value = latest.length >= 2 ? latest : versions.value.slice(0, 2).map(version => version.id)
+  ids.value = props.quotations.filter(quote => !quote.voided_at).slice(0, 2).map(quote => quote.versions.at(-1).id)
   loaded.value = []
   error.value = ''
   opened.value = true

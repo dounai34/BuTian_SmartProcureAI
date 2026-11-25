@@ -241,6 +241,11 @@ def test_gap_tasks_and_workflow_complete_with_human_approval(instance, monkeypat
         vote = {**vote, "snapshot_hash": task["snapshot_hash"]}
         assert advance("APPROVAL")["approval_task_id"] == task["id"]
         assert process_approval(engine)
+        project = fetch(root)
+        edited = client.put("/api/v1" + root, json={
+            "name": "采购项目更名后仍可批准", "category": project["category"], "settings_revision": project["settings_revision"],
+        }).raise_for_status().json()
+        assert edited["name"] != project["name"]
         post(decisions, vote, status=200, headers=approver)
         replay = {**reviewers["parallel-reviewer"], "Idempotency-Key": "parallel-vote"}
         second = post(decisions, {**vote, "version": 2}, status=200, headers=replay)
@@ -254,6 +259,7 @@ def test_gap_tasks_and_workflow_complete_with_human_approval(instance, monkeypat
         report_id = advance("COMPLETED")["report_id"]
         report = client.get("/api/v1/reports/" + report_id + "/download").text
         assert "迟交率 100.00%" in report and "逐级签署" in report
+        assert project["name"] in report and edited["name"] not in report
         download = "/api/v1/reports/" + report_id + "/download"
         pdf = PdfReader(BytesIO(client.get(download + "?format=pdf").raise_for_status().content))
         assert "采购比选报告" in pdf.pages[0].extract_text()
@@ -298,3 +304,15 @@ def test_gap_tasks_and_workflow_complete_with_human_approval(instance, monkeypat
         snapshot = fetch("/evaluation-runs/" + next_evaluation)["snapshot"]
         references = {row["id"] for row in snapshot["candidates"][0]["attachments"]}
         assert supplement.json()["id"] in references and promoted_id not in references
+        changed = client.put("/api/v1" + root, json={
+            "name": edited["name"], "category": "新采购品类", "settings_revision": edited["settings_revision"],
+        }).raise_for_status().json()
+        assert changed["category"] == "新采购品类"
+        blocked = post(root + "/approval-tasks", {**old_submission, "risk_run_id": risk_id}, status=409)
+        assert "项目品类已变化" in blocked["message"]
+        blocked = post(root + "/risk-review-runs", {"evaluation_run_id": reviewed["id"]}, status=409)
+        assert "项目品类已变化" in blocked["message"]
+        refreshed = advance("QUEUED")
+        assert refreshed["evaluation_run_id"] is None
+        assert fetch(workflow + "/history")[0]["snapshot"]["evaluation_run_id"] == next_evaluation
+        assert client.get(download).text == report

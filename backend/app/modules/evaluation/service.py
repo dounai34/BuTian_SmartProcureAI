@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 
 from app.core.security import Actor
 from app.modules.audit.events import record_event
+from app.modules.documents.materials import lock_materials
 from app.modules.documents.models import Attachment, ParseJob
 from app.modules.evaluation.matcher import model_configuration
 from app.modules.evaluation.models import EvaluationRun, RuleSetVersion
@@ -18,7 +19,7 @@ from app.modules.evaluation.rules import REVIEWABLE_DOCUMENT_STATES, RULE_VERSIO
 from app.modules.evaluation.schemas import EvaluationCreate, ReviewBatch
 from app.modules.operations.queue import enqueue
 from app.modules.procurement.fulfillment import performance_metrics, snapshot_fulfillment
-from app.modules.procurement.models import Quotation, RequirementVersion
+from app.modules.procurement.models import RequirementVersion
 from app.modules.procurement.repository import ProcurementRepository
 
 
@@ -73,6 +74,8 @@ class EvaluationService:
 
     def start(self, project_id: UUID, body: EvaluationCreate):
         project = self.require_project(project_id)
+        lock_materials(self.session, project_id)
+        self.session.refresh(project)
         requirement = self.session.scalar(
             select(RequirementVersion)
             .where(RequirementVersion.project_id == project_id, RequirementVersion.published_at.is_not(None))
@@ -81,14 +84,9 @@ class EvaluationService:
         )
         if requirement is None or not requirement.items:
             raise HTTPException(409, "请先发布一份包含需求项的采购需求")
-        quotes = self.session.scalars(
-            select(Quotation)
-            .where(Quotation.project_id == project_id)
-            .order_by(Quotation.supplier_name, Quotation.id)
-            .limit(MAX_CANDIDATES + 1)
-        ).all()
+        quotes = self.procurement.list_quotations(project_id, active_only=True, limit=MAX_CANDIDATES + 1)
         if not quotes:
-            raise HTTPException(409, "请先登记至少一份供应商报价")
+            raise HTTPException(409, "请先登记至少一份有效供应商报价")
         if len(quotes) > MAX_CANDIDATES:
             raise HTTPException(422, f"单次评估最多支持 {MAX_CANDIDATES} 家供应商")
         model = None
@@ -117,6 +115,8 @@ class EvaluationService:
         performance = snapshot_fulfillment(self.session, project.organization_id, {quote.supplier_id for quote in quotes if quote.supplier_id}, as_of)
         snapshot = {
             "captured_at": now.isoformat(),
+            "project_category": project.category,
+            "category_revision": project.category_revision,
             "rule_set": {"id": str(rules.id), "name": rules.name, "code": rules.code, "version": rules.version,
                          "required_qualifications": rules.required_qualifications, "as_of": as_of.isoformat()} if rules else None,
             "rule_version": "demo-3" if any(item.technical_criterion for item in requirement.items)

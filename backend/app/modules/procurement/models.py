@@ -20,6 +20,8 @@ class Project(Identified, Base):
     organization_id: Mapped[UUID] = mapped_column(index=True, server_default=text("'" + DEFAULT_ORGANIZATION_SQL + "'"))
     name: Mapped[str] = mapped_column(String(120))
     category: Mapped[str] = mapped_column(String(80))
+    settings_revision: Mapped[int] = mapped_column(server_default="1")
+    category_revision: Mapped[int] = mapped_column(server_default="1")
     trashed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     approver_principal: Mapped[str | None] = mapped_column(String(80))
     approval_route: Mapped[list[list[str]] | None] = mapped_column(JSON(none_as_null=True))
@@ -89,6 +91,9 @@ class Quotation(Identified, Base):
     project_id: Mapped[UUID] = mapped_column(ForeignKey("procurement_project.id"))
     supplier_name: Mapped[str] = mapped_column(String(120))
     supplier_id: Mapped[UUID | None] = mapped_column(index=True)
+    voided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    voided_by: Mapped[str | None] = mapped_column(String(80))
+    void_reason: Mapped[str | None] = mapped_column(String(1000))
     versions: Mapped[list["QuotationVersion"]] = relationship(order_by="QuotationVersion.version", lazy="selectin")
 
 

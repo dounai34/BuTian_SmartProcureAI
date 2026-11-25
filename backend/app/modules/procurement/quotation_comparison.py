@@ -145,7 +145,9 @@ def adopt(db, actor, identifier, storage):
         raise HTTPException(404, "找不到报价")
     lock_materials(db, quote.project_id)
     require_project_role(db, actor, quote.project_id, "buyer")
-    db.refresh(quote, ["versions"])
+    db.refresh(quote)
+    if quote.voided_at is not None:
+        raise HTTPException(409, "报价已作废，请登记新版后重新参与比价")
     attachment, job = attachment_for(db, actor, identifier, buyer_only=True)
     db.refresh(attachment)
     if quote.versions[-1].id != current_id:

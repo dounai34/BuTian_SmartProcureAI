@@ -9,6 +9,7 @@ const props = defineProps({
 })
 const labels = {
   PROJECT_CREATED: '新建项目', PROJECT_TRASHED: '项目移入回收站', PROJECT_RESTORED: '恢复项目',
+  PROJECT_SETTINGS_UPDATED: '编辑项目资料', QUOTATION_VOIDED: '作废报价', QUOTATION_RESUBMITTED: '重新登记报价',
   REQUIREMENT_CREATED: '创建需求版本', REQUIREMENT_DRAFT_UPDATED: '编辑需求草稿', REQUIREMENT_DRAFT_COPIED: '复制需求草稿',
   REQUIREMENT_PUBLISHED: '发布需求', QUOTATION_CREATED: '登记报价', QUOTATION_REVISED: '修订报价',
   MEMBER_ADDED: '添加项目成员', MEMBER_ROLE_CHANGED: '调整项目角色', MEMBER_REMOVED: '移除项目成员', APPROVER_CHANGED: '更换审批人',

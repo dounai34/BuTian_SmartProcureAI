@@ -14,7 +14,8 @@ from app.modules.compliance.models import RiskDecision, RiskRun
 from app.modules.documents.models import Attachment, ParseJob
 from app.modules.documents.materials import contract_changes, quotation_materials
 from app.modules.evaluation.models import EvaluationRun
-from app.modules.procurement.models import Quotation, RequirementVersion
+from app.modules.procurement.models import Project, RequirementVersion
+from app.modules.procurement.repository import ProcurementRepository
 
 
 router = APIRouter(prefix="/api/v1/projects/{project_id}", tags=["补件清单"])
@@ -37,8 +38,7 @@ def project_gaps(project_id: UUID, db: DB, actor: User):
 
 
 def active_gaps(db, project_id):
-    quotes = db.scalars(select(Quotation).where(Quotation.project_id == project_id)
-                        .order_by(Quotation.supplier_name, Quotation.id)).all()
+    quotes = ProcurementRepository(db).list_quotations(project_id, active_only=True)
     names = {str(quote.versions[-1].id): quote.supplier_name for quote in quotes if quote.versions}
     checks = []
 
@@ -53,7 +53,7 @@ def active_gaps(db, project_id):
     if not requirement_id:
         add("requirements", "OPEN", "尚未发布采购需求")
     if not names:
-        add("quotations", "OPEN", "尚未登记供应商报价")
+        add("quotations", "OPEN", "尚无有效供应商报价")
     version_ids = [UUID(identifier) for identifier in names]
     documents = defaultdict(list)
     materials = []
@@ -78,9 +78,11 @@ def active_gaps(db, project_id):
     if requirement_id and names:
         if evaluation is None:
             add("evaluation", "OPEN", "尚未发起供应商评估")
+        elif evaluation.snapshot.get("category_revision", 1) != db.get(Project, project_id).category_revision:
+            add("evaluation", "OPEN", "项目品类已更新", "请按新类目重新评估及审查")
         elif (evaluation.snapshot.get("requirement_version_id") != str(requirement_id)
               or {row["quotation_version_id"] for row in evaluation.snapshot["candidates"]} != set(names)):
-            add("evaluation", "OPEN", "需求或报价版本已更新", "请用最新版本重新评估")
+            add("evaluation", "OPEN", "需求版本或有效报价已更新", "请用最新资料重新评估")
         elif quotation_materials(materials, evaluation.snapshot):
             add("evaluation", "OPEN", "报价材料已变化", "请按最新材料重新评估")
         elif evaluation.status != "COMPLETED":

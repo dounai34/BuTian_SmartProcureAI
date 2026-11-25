@@ -15,9 +15,14 @@ class ProjectCreate(Contract):
     category: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
 
 
+class ProjectUpdate(ProjectCreate):
+    settings_revision: int = Field(ge=1)
+
+
 class ProjectView(ProjectCreate):
     id: UUID
     role: str | None = None
+    settings_revision: int
 
 
 class TrashedProjectView(ProjectView):
@@ -149,6 +154,14 @@ class QuotationView(Contract):
     supplier_id: UUID | None = None
     supplier_name: str
     versions: list[QuotationVersionView]
+    voided_at: datetime | None = None
+    voided_by: str | None = None
+    void_reason: str | None = None
+
+
+class QuotationVoid(Contract):
+    version_id: UUID
+    reason: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1000)]
 
 
 class ProjectDetail(ProjectView):

@@ -10,8 +10,8 @@ from app.infra.database import DB
 from app.infra.idempotency import once
 from app.modules.procurement.repository import ProcurementRepository
 from app.modules.procurement.schemas import (
-    ProjectCreate, ProjectDetail, ProjectView, QuotationCreate, QuotationVersionCreate,
-    QuotationVersionView, QuotationView, RequirementCreate, RequirementDraftUpdate, RequirementView, TrashedProjectView,
+    ProjectCreate, ProjectDetail, ProjectUpdate, ProjectView, QuotationCreate, QuotationVersionCreate,
+    QuotationVersionView, QuotationView, QuotationVoid, RequirementCreate, RequirementDraftUpdate, RequirementView, TrashedProjectView,
 )
 from app.modules.procurement.service import ProcurementService
 
@@ -71,6 +71,14 @@ def project_detail(project_id: UUID, service: Service, actor: User, db: DB):
     return detail.model_copy(update={"role": project_role(db, actor, project_id)})
 
 
+@router.put("/projects/{project_id}", response_model=ProjectView)
+def update_project(project_id: UUID, body: ProjectUpdate, request: Request, actor: User, db: DB):
+    role = require_project_role(db, actor, project_id, "buyer")
+    return once(db, actor, request, body, lambda tx: ProjectView.model_validate(
+        ProcurementService(ProcurementRepository(tx)).update_project(project_id, body, actor)
+    ).model_copy(update={"role": role}))
+
+
 @router.post("/projects/{project_id}/requirement-versions", response_model=RequirementView, status_code=201)
 def create_requirement(project_id: UUID, body: RequirementCreate, request: Request, actor: User, db: DB):
     require_project_role(db, actor, project_id, "buyer", "requester")
@@ -110,3 +118,10 @@ def revise_quotation(quotation_id: UUID, body: QuotationVersionCreate, request: 
     require_resource_role(db, actor, Quotation, quotation_id, "buyer")
     return once(db, actor, request, body, lambda tx: QuotationVersionView.model_validate(
         ProcurementService(ProcurementRepository(tx)).revise_quotation(quotation_id, body, actor)))
+
+
+@router.post("/quotations/{quotation_id}/void", response_model=QuotationView)
+def void_quotation(quotation_id: UUID, body: QuotationVoid, request: Request, actor: User, db: DB):
+    require_resource_role(db, actor, Quotation, quotation_id, "buyer")
+    return once(db, actor, request, body, lambda tx: QuotationView.model_validate(
+        ProcurementService(ProcurementRepository(tx)).void_quotation(quotation_id, body, actor)))

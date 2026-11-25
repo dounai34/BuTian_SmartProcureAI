@@ -103,14 +103,17 @@ class ApprovalService:
             self.db.refresh(task, with_for_update=True)
         return task
 
-    def _ensure_current(self, project_id, evaluation):
-        requirements = [version for version in self.projects.list_requirements(project_id)
+    def _ensure_current(self, project, evaluation):
+        if project.category_revision != evaluation.get("category_revision", 1):
+            raise HTTPException(409, "项目品类已变化，请重新评估与审查")
+        requirements = [version for version in self.projects.list_requirements(project.id)
                         if version.published_at is not None]
-        quotes = self.projects.list_quotations(project_id)
+        quotes = self.projects.list_quotations(project.id, active_only=True)
         current = {str(quote.versions[-1].id) for quote in quotes}
         captured = {row["quotation_version_id"] for row in evaluation["candidates"]}
         if not requirements or str(requirements[0].id) != evaluation["requirement_version_id"] or current != captured:
-            raise HTTPException(409, "已发布需求或报价版本发生变化，请重新评估与审查")
+            raise HTTPException(409, "已发布需求或有效报价发生变化，请重新评估与审查")
+        return quotes
 
     def _freeze(self, project, evaluation_id, risk_id, selected_id, reason):
         evaluation = self.evaluations.get_run(evaluation_id)
@@ -122,7 +125,7 @@ class ApprovalService:
             raise HTTPException(409, "请选择已完成且相互关联的评估和风险审查")
         self.db.get(Organization, project.organization_id, with_for_update=True)
         captured = evaluation.snapshot
-        self._ensure_current(project.id, captured)
+        quotes = self._ensure_current(project, captured)
         materials = latest_materials(self.db, [UUID(row["quotation_version_id"]) for row in captured["candidates"]])
         if quotation_materials(materials, captured) or unfinished_quotation(materials):
             raise HTTPException(409, "报价材料已变化或仍在解析，请完成重新评估后再送审")
@@ -147,7 +150,7 @@ class ApprovalService:
             raise HTTPException(409, "推荐供应商缺少合同审查结果")
         rules = captured.get('rule_set')
         if rules and rules['required_qualifications']:
-            current_qualifications = qualifications(self.db, project.organization_id, self.projects.list_quotations(project.id),
+            current_qualifications = qualifications(self.db, project.organization_id, quotes,
                                                    rules['required_qualifications'], datetime.now(UTC8).date())
             if current_qualifications[version_id] != candidate.get('qualification_findings', []):
                 raise HTTPException(409, '供应商资质或有效期已变化，请重新评估')
@@ -324,6 +327,7 @@ class ApprovalService:
             project = self.project(task.project_id)
             current = self._freeze(project, task.evaluation_run_id, task.risk_run_id, task.quotation_version_id,
                                    task.snapshot["reason"])
+            current["project_name"] = task.snapshot["project_name"]
             if route:
                 current["approval_route"] = route
             if digest(current) != task.snapshot_hash:

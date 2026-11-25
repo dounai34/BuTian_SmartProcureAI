@@ -58,7 +58,8 @@ const filteredProjects = computed(() => {
 })
 const latestPublished = computed(() => project.value?.requirements.find(row => row.published_at))
 const quoteCount = computed(() => project.value?.quotations.reduce((count, row) => count + row.versions.length, 0) || 0)
-const latestQuotes = computed(() => (project.value?.quotations || []).map(row => ({
+const activeQuotes = computed(() => (project.value?.quotations || []).filter(row => !row.voided_at))
+const latestQuotes = computed(() => activeQuotes.value.map(row => ({
   name: row.supplier_name, ...row.versions.at(-1),
 })).sort((left, right) => String(right.created_at).localeCompare(String(left.created_at))).slice(0, 5))
 const item = () => ({ title: '', specification: '', quantity: '1', unit: '件', required: true, excerpt_ids: [], criterion: { operator: '', value: '', minimum: '', maximum: '', unit: '' } })
@@ -66,8 +67,9 @@ const emptyConstraints = () => ({ max_budget: '', tax_included: true, max_delive
 const suppliers = ref([])
 const quote = () => ({ supplier_id: '', supplier_name: '', amount: '', delivery_days: '', tax_included: true })
 const dialogTitle = computed(() => ({
-  project: '新建采购项目', requirement: editingRequirement.value ? '编辑需求草稿 V' + editingRequirement.value.version : '新增需求草稿',
-  quotation: '登记供应商报价', revision: '新增报价版本',
+  project: '新建采购项目', projectSettings: '编辑项目资料',
+  requirement: editingRequirement.value ? '编辑需求草稿 V' + editingRequirement.value.version : '新增需求草稿',
+  quotation: '登记供应商报价', revision: '新增报价版本', voidQuotation: '作废供应商报价',
 }[dialog.value] || ''))
 
 function api(path, body, method) {
@@ -166,6 +168,17 @@ function importedDraft(draft) {
   importedDueDate.value = draft.due_date
 }
 
+function editProject() {
+  const { name, category, settings_revision } = project.value
+  open('projectSettings')
+  form.value = { name, category, settings_revision }
+}
+
+function openQuotationVoid(entry) {
+  open('voidQuotation', entry.id)
+  form.value = { supplier: entry.supplier_name, version: entry.versions.at(-1), reason: '' }
+}
+
 function editRequirement(version) {
   open('requirement')
   editingRequirement.value = version
@@ -233,6 +246,22 @@ function save() {
       return
     }
     const id = project.value.id
+    if (dialog.value === 'projectSettings') {
+      const categoryChanged = values.category.trim() !== project.value.category
+      await api('/projects/' + id, values, 'PUT')
+      dialog.value = ''
+      await refreshProjects()
+      await loadProject(id)
+      ElMessage.success(categoryChanged ? '项目品类已更新，请重新评估与审查' : '项目资料已保存')
+      return
+    }
+    if (dialog.value === 'voidQuotation') {
+      await api('/quotations/' + quoteId.value + '/void', { version_id: values.version.id, reason: values.reason })
+      dialog.value = ''
+      await loadProject(id)
+      ElMessage.success('报价已作废，请按有效报价重新评估')
+      return
+    }
     if (dialog.value === 'requirement') {
       if (values.items.some(entry => entry.required === null)) throw Error('请确认每项需求是强制还是可选')
       if (values.source_import_id && !values.items.some(entry => entry.excerpt_ids.length)) {
@@ -439,10 +468,11 @@ async function publish(version) {
           <div>
             <p class="eyebrow"><span></span>{{ project.category }}</p>
             <h1>{{ project.name }}</h1>
+            <el-button v-if="buyer" plain size="small" @click="editProject">编辑项目资料</el-button>
           </div>
           <dl class="project-stats">
             <div><dt>已发布需求</dt><dd>{{ latestPublished ? 'V' + latestPublished.version : '—' }}</dd></div>
-            <div><dt>供应商</dt><dd>{{ project.quotations.length }}</dd></div>
+            <div><dt>有效报价供应商</dt><dd>{{ activeQuotes.length }}</dd></div>
             <div><dt>报价版本</dt><dd>{{ quoteCount }}</dd></div>
           </dl>
         </section>
@@ -476,7 +506,7 @@ async function publish(version) {
               <el-table-column label="金额（人民币）" min-width="146"><template #default="{row}">¥{{ row.amount }} · {{ row.tax_included ? '含税' : '未税' }}</template></el-table-column>
               <el-table-column prop="delivery_days" label="交期（天）" min-width="95" />
             </el-table>
-            <p v-else class="empty">登记供应商报价后，可在这里查看最近的报价版本。</p>
+            <p v-else class="empty">暂无有效报价。</p>
           </section>
         </div>
         <section v-else-if="tab === 'requirements'" class="panel">
@@ -542,9 +572,17 @@ async function publish(version) {
           </div>
           <p v-if="!project.quotations.length" class="empty">还没有供应商报价</p>
           <article v-for="entry in project.quotations" :key="entry.id" class="record">
-            <div class="section-head"><h3>{{ entry.supplier_name }}</h3>
-              <el-button v-if="buyer" plain @click="open('revision', entry.id)">新增版本</el-button>
+            <div class="section-head">
+              <div class="action-row">
+                <h3>{{ entry.supplier_name }}</h3>
+                <el-tag v-if="entry.voided_at" type="info">已作废</el-tag>
+              </div>
+              <div v-if="buyer" class="action-row">
+                <el-button v-if="!entry.voided_at" text type="danger" @click="openQuotationVoid(entry)">作废报价</el-button>
+                <el-button plain @click="open('revision', entry.id)">{{ entry.voided_at ? '登记新版报价' : '新增版本' }}</el-button>
+              </div>
             </div>
+            <p v-if="entry.voided_at" class="muted">作废原因 {{ entry.void_reason }}</p>
             <el-table :data="[...entry.versions].reverse()">
               <el-table-column label="报价版本" width="92">
                 <template #default="{row}">V{{ row.version }}</template>
@@ -560,7 +598,7 @@ async function publish(version) {
                 <template #default="{row}">
                   <el-button type="primary" plain size="small"
                     @click="attachmentVersion = { id: row.id, version: row.version, supplier: entry.supplier_name }">
-                    {{ buyer ? '上传附件' : '查看附件' }}
+                    {{ buyer && !entry.voided_at ? '上传附件' : '查看附件' }}
                   </el-button>
                 </template>
               </el-table-column>
@@ -595,7 +633,7 @@ async function publish(version) {
     @update:model-value="open => { if (!open) attachmentVersion = null }">
     <AttachmentPanel v-if="attachmentVersion" :key="attachmentVersion.id"
       :version-id="attachmentVersion.id" :access-key="key" :can-upload="buyer"
-      :is-current="project?.quotations.some(row => row.versions.at(-1)?.id === attachmentVersion.id)"
+      :is-current="activeQuotes.some(row => row.versions.at(-1)?.id === attachmentVersion.id)"
       @revised="attachmentVersion = null; perform(() => loadProject(project.id))" />
   </el-dialog>
 
@@ -603,9 +641,16 @@ async function publish(version) {
     :close-on-click-modal="false" :close-on-press-escape="!busy" :show-close="!busy"
     @update:model-value="value => { if (!value) { dialog = ''; error = '' } }">
     <el-form v-if="form && dialog" label-position="top" @submit.prevent="save">
-      <template v-if="dialog === 'project'">
+      <template v-if="dialog === 'project' || dialog === 'projectSettings'">
         <el-form-item label="项目名称"><el-input v-model="form.name" maxlength="120" required /></el-form-item>
         <el-form-item label="采购品类"><el-input v-model="form.category" maxlength="80" required /></el-form-item>
+        <p v-if="dialog === 'projectSettings' && form.category.trim() !== project.category" class="muted">
+          品类决定适用的规则和制度。保存后请用新资料重新评估与审查。已有待审批申请需先撤回或退回。
+        </p>
+      </template>
+      <template v-else-if="dialog === 'voidQuotation'">
+        <p>将「{{ form.supplier }}」的报价 V{{ form.version.version }} 作废？历史报价和原件仍可查阅。</p>
+        <el-form-item label="作废原因"><el-input v-model="form.reason" type="textarea" maxlength="1000" required /></el-form-item>
       </template>
       <template v-else-if="dialog === 'requirement'">
         <el-form-item label="交付截止日期"><el-input v-model="form.due_date" type="date" required /></el-form-item>
@@ -674,7 +719,9 @@ async function publish(version) {
       <p v-if="error" class="error" role="alert">{{ error }}</p>
       <div class="dialog-actions">
         <el-button :disabled="busy" @click="dialog = ''; error = ''">取消</el-button>
-        <el-button native-type="submit" type="primary" :loading="busy">保存</el-button>
+        <el-button native-type="submit" :type="dialog === 'voidQuotation' ? 'danger' : 'primary'" :loading="busy">
+          {{ dialog === 'voidQuotation' ? '确认作废' : '保存' }}
+        </el-button>
       </div>
     </el-form>
   </el-dialog>

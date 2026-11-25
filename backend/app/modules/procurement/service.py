@@ -16,7 +16,7 @@ from app.modules.procurement.repository import ProcurementRepository
 from app.modules.procurement.requirement_imports import draft_candidates, scoped_import
 from app.modules.procurement.supplier_models import Supplier
 from app.modules.procurement.schemas import (
-    ItemFields, ProjectCreate, ProjectDetail, ProjectView, QuotationCreate, QuotationVersionCreate,
+    ItemFields, ProjectCreate, ProjectDetail, ProjectUpdate, ProjectView, QuotationCreate, QuotationVersionCreate, QuotationVoid,
     QuotationView, RequirementCreate, RequirementDraftUpdate, RequirementView,
 )
 
@@ -50,6 +50,7 @@ class ProcurementService:
                                           .values(name=Project.name).returning(Project.id))
             if changed is None:
                 raise ProcurementNotFound("找不到采购项目")
+            self.session.refresh(project)
         return project
 
     def _commit(self, actor=None, action=None, resource=None, project_id=None, *, detail=None):
@@ -87,6 +88,21 @@ class ProcurementService:
         project.members = [ProjectMember(principal=name) for name in members]
         self.session.add(project)
         self._commit(actor, 'PROJECT_CREATED', project)
+        return project
+
+    def update_project(self, project_id: UUID, body: ProjectUpdate, actor: Actor):
+        project = self._project(project_id, actor, lock=True)
+        require_project_role(self.session, actor, project_id, "buyer")
+        if project.settings_revision != body.settings_revision:
+            raise ProcurementConflict("项目资料已更新，请刷新后重新编辑")
+        before = {"name": project.name, "category": project.category}
+        after = {"name": body.name, "category": body.category}
+        if before != after:
+            project.settings_revision += 1
+            if body.category != project.category:
+                project.category_revision += 1
+            project.name, project.category = body.name, body.category
+            self._commit(actor, "PROJECT_SETTINGS_UPDATED", project, detail={"before": before, "after": after})
         return project
 
     def project_detail(self, project_id: UUID, actor: Actor):
@@ -231,15 +247,39 @@ class ProcurementService:
         self._commit(actor, 'QUOTATION_CREATED', quotation, project_id)
         return quotation
 
-    def revise_quotation(self, quotation_id: UUID, body: QuotationVersionCreate, actor: Actor):
+    def _locked_quotation(self, quotation_id: UUID, actor: Actor):
         quotation = self.repository.get_quotation_for_update(quotation_id, actor.name)
         if quotation is None:
             raise ProcurementNotFound("找不到报价")
         self._project(quotation.project_id, actor, lock=True)
+        require_project_role(self.session, actor, quotation.project_id, "buyer")
+        self.session.refresh(quotation)
+        return quotation
+
+    def void_quotation(self, quotation_id: UUID, body: QuotationVoid, actor: Actor):
+        quotation = self._locked_quotation(quotation_id, actor)
+        if quotation.versions[-1].id != body.version_id:
+            raise ProcurementConflict("报价版本已更新，请刷新后再作废")
+        if quotation.voided_at is not None:
+            raise ProcurementConflict("该报价已作废")
+        quotation.voided_at = datetime.now(timezone.utc)
+        quotation.voided_by = actor.name
+        quotation.void_reason = body.reason
+        self._commit(actor, "QUOTATION_VOIDED", quotation, quotation.project_id,
+                     detail={"version_id": str(body.version_id), "reason": body.reason})
+        return quotation
+
+    def revise_quotation(self, quotation_id: UUID, body: QuotationVersionCreate, actor: Actor):
+        quotation = self._locked_quotation(quotation_id, actor)
         version = QuotationVersion(
             quotation_id=quotation.id, version=quotation.versions[-1].version + 1,
             created_by=actor.name, **body.model_dump(),
         )
         self.session.add(version)
-        self._commit(actor, 'QUOTATION_REVISED', version, quotation.project_id)
+        if quotation.voided_at is not None:
+            quotation.voided_at = quotation.voided_by = quotation.void_reason = None
+            self._commit(actor, "QUOTATION_RESUBMITTED", version, quotation.project_id,
+                         detail={"quotation_id": str(quotation.id), "version": version.version})
+        else:
+            self._commit(actor, "QUOTATION_REVISED", version, quotation.project_id)
         return version

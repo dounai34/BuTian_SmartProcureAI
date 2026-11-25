@@ -95,6 +95,33 @@ def test_procurement_milestone(tmp_path, monkeypatch):
         assert changed.status_code == 201
         assert changed.json()["version"] == 2
 
+        project_edit = {"name": "更新名称", "category": "办公", "settings_revision": created.json()["settings_revision"]}
+        assert client.put(project_url, headers=requester, json=project_edit).status_code == 403
+        retry = {**buyer, "Idempotency-Key": "project-settings"}
+        updated = client.put(project_url, headers=retry, json=project_edit).raise_for_status().json()
+        assert updated["settings_revision"] == 2 and updated["category"] == "办公"
+        assert client.put(project_url, headers=retry, json=project_edit).json() == updated
+        assert client.put(project_url, headers=buyer, json=project_edit).status_code == 409
+
+        void_path = f"/api/v1/quotations/{quote.json()['id']}/void"
+        void_body = {"version_id": changed.json()["id"], "reason": "供应商撤回"}
+        assert client.post(void_path, headers=requester, json=void_body).status_code == 403
+        assert client.post(void_path, headers=buyer, json={**void_body, "reason": " "}).status_code == 422
+        stale = {**void_body, "version_id": quote.json()["versions"][0]["id"]}
+        assert client.post(void_path, headers=buyer, json=stale).status_code == 409
+        retry = {**buyer, "Idempotency-Key": "void-quote"}
+        voided = client.post(void_path, headers=retry, json=void_body).raise_for_status().json()
+        assert voided["void_reason"] == "供应商撤回" and voided["voided_by"] == "buyer-demo"
+        assert client.post(void_path, headers=retry, json=void_body).json() == voided
+        runs = f"{project_url}/evaluation-runs"
+        assert client.post(runs, headers=buyer, json={}).status_code == 409
+        second_quote = client.post(f"{project_url}/quotations", headers=buyer,
+                                   json={**quote_body, "supplier_name": "有效供应商"}).raise_for_status().json()
+        run = client.post(runs, headers=buyer, json={}).raise_for_status().json()
+        snapshot = client.get(f"/api/v1/evaluation-runs/{run['id']}", headers=buyer).raise_for_status().json()["snapshot"]
+        assert snapshot["project_category"] == "办公"
+        assert [row["quotation_version_id"] for row in snapshot["candidates"]] == [second_quote["versions"][0]["id"]]
+
         private = client.post(
             "/api/v1/projects", headers=buyer, json={"name": "采购员项目", "category": "设备"},
         ).json()
@@ -131,6 +158,18 @@ def test_procurement_milestone(tmp_path, monkeypatch):
         assert stored["requirements"][1]["published_by"] == "buyer-demo"
         audit = client.get(project_url + "/audit-events", headers=buyer).raise_for_status().json()
         assert {"REQUIREMENT_DRAFT_UPDATED", "REQUIREMENT_DRAFT_COPIED"} <= {row["action"] for row in audit}
-        assert [version["amount"] for version in stored["quotations"][0]["versions"]] == [
+        original = next(row for row in stored["quotations"] if row["id"] == quote.json()["id"])
+        assert original["voided_at"] is not None
+        assert [version["amount"] for version in original["versions"]] == [
             "23456.78", "23000.00",
         ]
+        assert [row["action"] for row in audit].count("QUOTATION_VOIDED") == 1
+        changes = [row["detail"] for row in audit if row["action"] == "PROJECT_SETTINGS_UPDATED"]
+        assert changes == [{"before": {"name": "办公设备采购", "category": "设备"},
+                            "after": {"name": "更新名称", "category": "办公"}}]
+        reopened = client.post(f"/api/v1/quotations/{quote.json()['id']}/versions",
+                               headers=buyer, json=quote_body["version"]).raise_for_status().json()
+        assert reopened["version"] == 3
+        run = client.post(runs, headers=buyer, json={}).raise_for_status().json()
+        snapshot = client.get(f"/api/v1/evaluation-runs/{run['id']}", headers=buyer).raise_for_status().json()["snapshot"]
+        assert {row["quotation_version_id"] for row in snapshot["candidates"]} == {reopened["id"], second_quote["versions"][0]["id"]}

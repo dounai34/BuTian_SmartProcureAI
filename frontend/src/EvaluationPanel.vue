@@ -40,7 +40,7 @@ const scoringReasons = {
 }
 
 const canStart = computed(() =>
-  props.project.requirements.some(version => version.published_at) && props.project.quotations.length > 0,
+  props.project.requirements.some(version => version.published_at) && props.project.quotations.some(quote => !quote.voided_at),
 )
 const isPending = computed(() => ['QUEUED', 'RUNNING'].includes(run.value?.status))
 const items = computed(() => Object.fromEntries((run.value?.snapshot.items || []).map(item => [item.id, item])))

@@ -32,7 +32,7 @@ class ProcurementRepository:
         if not include_trashed:
             statement = statement.where(Project.trashed_at.is_(None))
         if lock:
-            statement = statement.with_for_update(of=Project)
+            statement = statement.with_for_update(of=Project).execution_options(populate_existing=True)
         return self.session.scalar(statement)
 
     def list_requirements(self, project_id: UUID):
@@ -55,10 +55,11 @@ class ProcurementRepository:
             .with_for_update(of=RequirementVersion)
         )
 
-    def list_quotations(self, project_id: UUID):
-        return self.session.scalars(
-            select(Quotation).where(Quotation.project_id == project_id).order_by(Quotation.supplier_name)
-        ).all()
+    def list_quotations(self, project_id: UUID, *, active_only: bool = False, limit: int | None = None):
+        statement = select(Quotation).where(Quotation.project_id == project_id)
+        if active_only:
+            statement = statement.where(Quotation.voided_at.is_(None))
+        return self.session.scalars(statement.order_by(Quotation.supplier_name, Quotation.id).limit(limit)).all()
 
     def get_quotation_for_update(self, quotation_id: UUID, principal: str):
         return self.session.scalar(
