@@ -99,7 +99,7 @@ uv run python -m app.modules.evaluation.worker
 
 在 `backend` 执行 `uv run --locked python -m evaluation.rag_eval`。合成标注集包含 15 对制度与候选合同，覆盖直述、同义改写、条款冲突、无合同和无相关证据。输出 Recall@3、MRR@3、候选证据精确率、无答案误召回数和自动定案数。合成集的词法基线为 Recall@3 57.14%、MRR@3 0.5714、候选证据精确率 100%，8 对无答案样本均未召回证据。词法基线对同义改写有漏召回。
 
-如需对同一标注集比较向量和混合检索，指定独立 PostgreSQL/pgvector 测试库 `SMARTPROCURE_RAG_EVAL_DATABASE_URL`，配置 `SMARTPROCURE_RAG_EMBED_*` 并添加 `--embedding`。评测只向嵌入服务发送内置合成片段，运行期间在测试库建独立 schema，结束后移除该 schema。测试库需预先安装 `vector` 扩展。输出的耗时是单次本机运行结果。PostgreSQL 16.14 / pgvector 0.8.3 已用固定向量验证数据库检索和融合路径，真实嵌入效果需由上述命令另行测量。
+如需对同一标注集比较向量和混合检索，指定独立 PostgreSQL/pgvector 测试库 `SMARTPROCURE_RAG_EVAL_DATABASE_URL`，配置 `SMARTPROCURE_RAG_EMBED_*` 并添加 `--embedding`。评测只向嵌入服务发送内置合成片段，运行期间在测试库建独立 schema，结束后移除该 schema。测试库需预先安装 `vector` 扩展。输出的耗时是单次本机运行结果，变更模型或标注集后应重新运行。
 
 版本 `0021` 用实际配置的嵌入服务和 pgvector 0.8.7 重跑同一合成集。词法、向量和混合模式分别召回 4/7、7/7 和 7/7 个有答案用例。三种模式均未给 8 个无答案用例返回证据。结果适用于该合成集。
 
@@ -180,6 +180,8 @@ uv run --locked python main.py
 ```
 
 演示库包含三个供应商、准入三态、两份可回看 XLSX 证据、人工复核及一份正式报告。使用本机演示角色密钥登录。只查看现有演示结果时可以只启动 API 和 Nginx。演示原件是合成数据，保存在独立的 `.objects` 目录。
+
+版本 `0021` 在独立 PostgreSQL 库中完成真实服务验收。两份合成 PDF 上传到 OSS，由 MinerU 返回第 1 页证据。合同审查使用混合检索和模型建议，条款在人工复核前保持待核。使用独立审批角色批准后，归档报告可从 OSS 下载，其 SHA-256 与数据库记录一致。
 
 ```powershell
 uv run --locked python -m delivery.verify load http://127.0.0.1 --requests 100 --concurrency 8
