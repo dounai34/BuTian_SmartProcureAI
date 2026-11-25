@@ -27,6 +27,14 @@ class ProjectView(ProjectCreate):
 
 class TrashedProjectView(ProjectView):
     trashed_at: datetime
+    purge_at: datetime | None = None
+    retention_reason: str | None = None
+    purge_requested_at: datetime | None = None
+    purge_retry_at: datetime | None = None
+
+
+class ProjectPurgeRequest(Contract):
+    trashed_at: datetime
 
 
 class TechnicalCriterion(Contract):

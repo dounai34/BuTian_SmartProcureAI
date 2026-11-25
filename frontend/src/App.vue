@@ -1,5 +1,5 @@
 <script setup>
-import { computed, defineAsyncComponent, ref } from 'vue'
+import { computed, defineAsyncComponent, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { request } from './api'
 import AttachmentPanel from './AttachmentPanel.vue'
@@ -43,6 +43,11 @@ const showProjectTrash = ref(false)
 const showSuppliers = ref(false)
 const organizationView = ref('')
 const trashedProjects = ref([])
+const trashDateFormatter = new Intl.DateTimeFormat('zh-CN', {
+  dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Shanghai',
+})
+let trashRefresh = 0
+const trashTime = value => trashDateFormatter.format(new Date(value))
 const buyer = computed(() => (project.value?.role || actor.value?.role) === 'buyer')
 const currentRole = computed(() => project.value?.role || actor.value?.role)
 const approver = computed(() => currentRole.value === 'approver')
@@ -312,7 +317,7 @@ function save() {
 
 async function trashProject(entry) {
   try {
-    await ElMessageBox.confirm('将「' + entry.name + '」移入项目回收站？可以随时恢复。', '删除采购项目', {
+    await ElMessageBox.confirm('将「' + entry.name + '」移入项目回收站？可在彻底删除前恢复。', '删除采购项目', {
       confirmButtonText: '移入回收站', cancelButtonText: '取消', type: 'warning',
     })
   } catch {
@@ -334,18 +339,52 @@ async function trashProject(entry) {
 
 function openProjectTrash() {
   return perform(async () => {
-    trashedProjects.value = await api('/projects/trash')
+    await refreshProjectTrash()
     showProjectTrash.value = true
   })
 }
 
+async function refreshProjectTrash() {
+  const requestId = ++trashRefresh
+  const rows = await api('/projects/trash')
+  if (requestId === trashRefresh) trashedProjects.value = rows
+}
+
+watch(showProjectTrash, (opened, _, onCleanup) => {
+  if (!opened) return
+  const timer = setInterval(() => {
+    if (!busy.value && key.value) refreshProjectTrash().catch(cause => { error.value = cause.message })
+  }, 5000)
+  onCleanup(() => {
+    clearInterval(timer)
+    trashRefresh++
+  })
+})
+
 function restoreProject(entry) {
   return perform(async () => {
+    trashRefresh++
     await api('/projects/' + entry.id + '/restore', {})
     trashedProjects.value = trashedProjects.value.filter(row => row.id !== entry.id)
     ElMessage.success('项目已恢复')
     await refreshProjects()
     if (!project.value) await loadProject(entry.id)
+  })
+}
+
+async function purgeProject(entry) {
+  try {
+    await ElMessageBox.confirm('彻底删除「' + entry.name + '」及其项目材料？提交后无法恢复。', '彻底删除项目', {
+      confirmButtonText: '彻底删除', cancelButtonText: '取消', type: 'warning',
+    })
+  } catch {
+    return
+  }
+  return perform(async () => {
+    trashRefresh++
+    const pending = await api('/projects/' + entry.id + '/purge', { trashed_at: entry.trashed_at })
+    trashedProjects.value = trashedProjects.value.map(row => row.id === entry.id ? pending : row)
+    ElMessage.success('已提交彻底删除')
   })
 }
 
@@ -614,7 +653,7 @@ async function publish(version) {
     </main>
   </div>
 
-  <el-dialog :model-value="showProjectTrash" title="项目回收站" width="min(520px, 94vw)"
+  <el-dialog :model-value="showProjectTrash" title="项目回收站" width="min(640px, 94vw)"
     :close-on-click-modal="false" :close-on-press-escape="!busy" :show-close="!busy"
     @update:model-value="open => { if (!open && !busy) { showProjectTrash = false; error = '' } }">
     <p v-if="error" class="error" role="alert">{{ error }}</p>
@@ -622,9 +661,17 @@ async function publish(version) {
     <article v-for="entry in trashedProjects" :key="entry.id" class="record section-head">
       <div class="trashed-project-name">
         <h3>{{ entry.name }}</h3><span class="muted">{{ entry.category }}</span>
-      </div>
+      <p v-if="entry.retention_reason" class="muted trash-timing">{{ entry.retention_reason }}</p>
+      <p v-else class="muted trash-timing">预计彻底删除时间（北京时间） {{ trashTime(entry.purge_at) }}</p>
+      <p v-if="entry.purge_retry_at" class="muted trash-timing">清理暂未完成，将于 {{ trashTime(entry.purge_retry_at) }} 后重试。</p>
+    </div>
+    <span v-if="entry.purge_requested_at" class="muted">清理中</span>
+    <div v-else class="trash-actions">
       <el-button plain size="small" :disabled="busy" :aria-label="'恢复采购项目 ' + entry.name"
         @click="restoreProject(entry)">恢复</el-button>
+      <el-button type="danger" plain size="small" :disabled="busy || !!entry.retention_reason"
+        :aria-label="'彻底删除采购项目 ' + entry.name" @click="purgeProject(entry)">彻底删除</el-button>
+      </div>
     </article>
   </el-dialog>
 

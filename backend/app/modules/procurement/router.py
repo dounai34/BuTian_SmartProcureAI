@@ -1,3 +1,4 @@
+from datetime import datetime, timezone
 from typing import Annotated
 from uuid import UUID
 
@@ -8,9 +9,10 @@ from app.modules.accounts.project_roles import project_role, require_project_rol
 from app.modules.procurement.models import Quotation, RequirementVersion
 from app.infra.database import DB
 from app.infra.idempotency import once
+from app.modules.procurement.project_purge import request_purge, trash_view
 from app.modules.procurement.repository import ProcurementRepository
 from app.modules.procurement.schemas import (
-    ProjectCreate, ProjectDetail, ProjectUpdate, ProjectView, QuotationCreate, QuotationVersionCreate,
+    ProjectCreate, ProjectDetail, ProjectPurgeRequest, ProjectUpdate, ProjectView, QuotationCreate, QuotationVersionCreate,
     QuotationVersionView, QuotationView, QuotationVoid, RequirementCreate, RequirementDraftUpdate, RequirementView, TrashedProjectView,
 )
 from app.modules.procurement.service import ProcurementService
@@ -50,7 +52,7 @@ def list_trashed_projects(service: Service, actor: User, db: DB):
             if project_role(db, actor, row.id, include_trashed=True) == "buyer"]
     if actor.role != "buyer" and not rows and not any(project_role(db, actor, row.id) == "buyer" for row in service.list_projects(actor)):
         raise HTTPException(403, "需要项目采购人员权限")
-    return rows
+    return [trash_view(db, row) for row in rows]
 
 
 @router.post("/projects/{project_id}/trash", status_code=204)
@@ -63,6 +65,15 @@ def trash_project(project_id: UUID, service: Service, actor: User, db: DB):
 def restore_project(project_id: UUID, service: Service, actor: User, db: DB):
     require_project_role(db, actor, project_id, "buyer", include_trashed=True)
     service.set_project_trashed(project_id, actor, trashed=False)
+
+
+@router.post("/projects/{project_id}/purge", status_code=202, response_model=TrashedProjectView)
+def purge_project(project_id: UUID, body: ProjectPurgeRequest, db: DB, actor: User):
+    require_project_role(db, actor, project_id, "buyer", include_trashed=True)
+    project = request_purge(db, project_id, actor.name, datetime.now(timezone.utc), expected=body.trashed_at)
+    result = trash_view(db, project)
+    db.commit()
+    return result
 
 
 @router.get("/projects/{project_id}", response_model=ProjectDetail)

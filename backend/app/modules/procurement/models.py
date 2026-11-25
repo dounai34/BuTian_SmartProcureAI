@@ -22,7 +22,7 @@ class Project(Identified, Base):
     category: Mapped[str] = mapped_column(String(80))
     settings_revision: Mapped[int] = mapped_column(server_default="1")
     category_revision: Mapped[int] = mapped_column(server_default="1")
-    trashed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    trashed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), index=True)
     approver_principal: Mapped[str | None] = mapped_column(String(80))
     approval_route: Mapped[list[list[str]] | None] = mapped_column(JSON(none_as_null=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
@@ -36,6 +36,19 @@ class ProjectMember(Base):
     project_id: Mapped[UUID] = mapped_column(ForeignKey("procurement_project.id"), primary_key=True)
     principal: Mapped[str] = mapped_column(String(80), primary_key=True, index=True)
     role: Mapped[str | None] = mapped_column(String(16))
+
+
+class ProjectPurge(Base):
+    __tablename__ = "project_purge"
+
+    project_id: Mapped[UUID] = mapped_column(ForeignKey("procurement_project.id"), primary_key=True)
+    requested_by: Mapped[str] = mapped_column(String(80))
+    requested_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    automatic: Mapped[bool]
+    next_run_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    lease_token: Mapped[UUID | None]
+    attempts: Mapped[int] = mapped_column(default=0, server_default="0")
+    resources: Mapped[list[dict] | None] = mapped_column(JSON(none_as_null=True))
 
 
 class RequirementImport(PdfImportFields, Identified, Base):

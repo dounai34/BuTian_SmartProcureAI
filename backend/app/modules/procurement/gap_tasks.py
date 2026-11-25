@@ -75,6 +75,7 @@ def tasks(project_id: UUID, db: DB, actor: User):
 @router.post("", status_code=201)
 def assign(project_id: UUID, body: Assign, request: Request, db: DB, actor: User):
     require_project_role(db, actor, project_id, "buyer")
+    lock_materials(db, project_id)
     person(db, actor, project_id, body.assignee, request.app.state.settings)
     lookup = select(GapTask).where(GapTask.project_id == project_id, GapTask.gap_key == body.key)
     row = db.scalar(lookup)
@@ -188,9 +189,8 @@ def change_task(project_id, task_id, body, request, db, actor, *, file=None):
         raise HTTPException(403, "请由任务责任人提交")
     allowed = {"SUBMIT": {"OPEN"}, "RETURN": {"SUBMITTED"}, "CLOSE": {"SUBMITTED"},
                "REASSIGN": {"OPEN", "CLOSED"}}
-    if body.action == "CLOSE" or (body.action == "SUBMIT" and (file is not None or body.attachment_id)):
-        lock_materials(db, project_id)
-        db.refresh(row)
+    lock_materials(db, project_id)
+    db.refresh(row)
     if row.version != body.version or row.status not in allowed[body.action]:
         raise HTTPException(409, "任务状态已变化，请刷新")
     next_status = {"SUBMIT": "SUBMITTED", "RETURN": "OPEN", "CLOSE": "CLOSED", "REASSIGN": "OPEN"}[body.action]

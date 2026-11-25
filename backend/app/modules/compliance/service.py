@@ -63,6 +63,8 @@ class ComplianceService:
         project = self.projects.get_project(project_id, self.actor.name, organization_id=self.actor.organization_id, lock=lock)
         if project is None:
             raise HTTPException(404, "找不到采购项目")
+        if lock and self.db.get_bind().dialect.name == "sqlite":
+            lock_materials(self.db, project_id)
         return project
 
     def policies(self, project_id: UUID):

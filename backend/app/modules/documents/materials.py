@@ -16,15 +16,22 @@ MaterialPurpose = Literal["QUOTATION", "CONTRACT"]
 PARSING = {"QUEUED", "SUBMITTED", "RUNNING"}
 
 
-def lock_materials(db, project_id):
+def lock_project(db, project_id, *, include_trashed=False):
+    scope = [Project.id == project_id]
+    if not include_trashed:
+        scope.append(Project.trashed_at.is_(None))
     sqlite = db.get_bind().dialect.name == "sqlite"
     if sqlite:
-        statement = update(Project).where(Project.id == project_id, Project.trashed_at.is_(None)).values(
+        statement = update(Project).where(*scope).values(
             name=Project.name,
         ).returning(Project.id)
     else:
-        statement = select(Project.id).where(Project.id == project_id, Project.trashed_at.is_(None)).with_for_update()
-    if db.scalar(statement) is None:
+        statement = select(Project.id).where(*scope).with_for_update()
+    return db.scalar(statement) is not None
+
+
+def lock_materials(db, project_id):
+    if not lock_project(db, project_id):
         raise HTTPException(404, "找不到采购项目")
 
 

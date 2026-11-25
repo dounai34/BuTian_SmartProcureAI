@@ -19,7 +19,10 @@ from app.modules.audit.events import record_event
 from app.modules.compliance.models import RiskDecision, RiskRun
 from app.modules.compliance.schemas import RiskCreate
 from app.modules.compliance.service import ComplianceService
-from app.modules.documents.materials import PARSING, contract_changes, contract_materials, latest_materials, quotation_materials, unfinished_quotation
+from app.modules.documents.materials import (
+    PARSING, contract_changes, contract_materials, latest_materials, lock_materials, lock_project,
+    quotation_materials, unfinished_quotation,
+)
 from app.modules.evaluation.models import EvaluationRun
 from app.modules.evaluation.rules import REVIEWABLE_DOCUMENT_STATES
 from app.modules.evaluation.schemas import EvaluationCreate
@@ -71,6 +74,7 @@ def history(project_id: UUID, db: DB, actor: User):
 @router.post("")
 def resume(project_id: UUID, body: WorkflowResume, db: DB, actor: User):
     require_project_role(db, actor, project_id, "buyer")
+    lock_materials(db, project_id)
     now = datetime.now(timezone.utc)
     if db.scalar(select(ApprovalTask.id).where(ApprovalTask.project_id == project_id, ApprovalTask.status == "PENDING")):
         raise HTTPException(409, "当前审批处理中，请先完成审批")
@@ -253,10 +257,13 @@ def process_project_workflow(engine, settings):
     now = datetime.now(timezone.utc)
     eligible = ProjectWorkflow.next_run_at <= now
     with Session(engine) as db:
-        identifier = db.scalar(select(ProjectWorkflow.id).join(Project)
-                               .where(eligible, Project.trashed_at.is_(None))
-                               .order_by(ProjectWorkflow.next_run_at, ProjectWorkflow.id).limit(1))
-        if not identifier:
+        selected = db.execute(select(ProjectWorkflow.id, Project.id).join(Project)
+                              .where(eligible, Project.trashed_at.is_(None))
+                              .order_by(ProjectWorkflow.next_run_at, ProjectWorkflow.id).limit(1)).first()
+        if selected is None:
+            return False
+        identifier, project_id = selected
+        if not lock_project(db, project_id):
             return False
         claimed = db.scalar(update(ProjectWorkflow).where(ProjectWorkflow.id == identifier, eligible)
                             .values(next_run_at=now + INTERVAL).returning(ProjectWorkflow.id))

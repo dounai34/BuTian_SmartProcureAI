@@ -12,6 +12,7 @@ from app.infra.evidence_files import download_pdf, pdf_upload, store_pdf
 from app.modules.accounts.project_roles import require_project_role
 from app.modules.audit.events import record_event
 from app.modules.documents.upload import QuotationUpload
+from app.modules.documents.materials import lock_materials
 from app.modules.operations.queue import enqueue
 from app.modules.procurement.models import RequirementImport
 from app.modules.procurement.requirement_suggestions import SuggestRequest, generate_suggestions
@@ -74,6 +75,7 @@ def list_imports(project_id: UUID, db: DB, actor: User):
 def create_import(project_id: UUID, request: Request, db: DB, actor: User, file: QuotationUpload):
     require_project_role(db, actor, project_id, "buyer", "requester")
     name, content, digest = pdf_upload(file)
+    lock_materials(db, project_id)
     lookup = select(RequirementImport).where(
         RequirementImport.project_id == project_id, RequirementImport.sha256 == digest,
     )
@@ -132,6 +134,7 @@ def original(project_id: UUID, import_id: UUID, request: Request, db: DB, actor:
 @router.post("/{import_id}/retry", status_code=202)
 def retry(project_id: UUID, import_id: UUID, db: DB, actor: User):
     require_project_role(db, actor, project_id, "buyer", "requester")
+    lock_materials(db, project_id)
     row = scoped_import(db, project_id, import_id)
     now = datetime.now(timezone.utc)
     changed = db.scalar(update(RequirementImport)

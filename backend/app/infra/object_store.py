@@ -1,10 +1,12 @@
 import os
+from stat import S_ISREG
 from functools import cached_property
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 import alibabacloud_oss_v2 as oss
 from alibabacloud_oss_v2.exceptions import OperationError, ServiceError
 from minio import Minio
+from send2trash import send2trash
 
 
 OSS_BACKEND = "oss"
@@ -88,9 +90,41 @@ class ObjectStorage:
             finally:
                 response.close()
                 response.release_conn()
+        return self.legacy_path(key).read_bytes()
+
+    @staticmethod
+    def legacy_path(key: str) -> Path:
         default = Path(__file__).resolve().parents[2] / "var" / "objects"
-        directory = Path(os.getenv("SMARTPROCURE_OBJECT_DIR", str(default)))
-        return (directory / key).read_bytes()
+        directory = Path(os.getenv("SMARTPROCURE_OBJECT_DIR", str(default))).resolve()
+        target = (directory / key).resolve()
+        if target == directory or not target.is_relative_to(directory):
+            raise StorageConfigurationError("原件路径不属于对象存储目录")
+        return target
+
+    def remove(self, key: str, *, backend: str, prefix: str):
+        if not key or "\\" in key or PurePosixPath(key).is_absolute() or ".." in PurePosixPath(key).parts:
+            raise StorageConfigurationError("对象路径无效")
+        if backend == OSS_BACKEND:
+            client, bucket = self.oss_connection
+            try:
+                client.delete_object(oss.DeleteObjectRequest(bucket=bucket, key=prefix + key))
+            except OperationError as exc:
+                cause = exc.unwrap()
+                if not isinstance(cause, ServiceError) or cause.code != "NoSuchKey":
+                    raise
+        elif backend != LEGACY_BACKEND:
+            raise StorageConfigurationError("附件使用了未知的存储后端")
+        elif os.getenv("MINIO_ENDPOINT"):
+            client, bucket = self.legacy_minio_connection
+            client.remove_object(bucket, key)
+        else:
+            target = self.legacy_path(key)
+            try:
+                if not S_ISREG(target.stat().st_mode):
+                    raise StorageConfigurationError("回收站仅接收对象存储中的普通文件")
+                send2trash(str(target))
+            except FileNotFoundError:
+                pass
 
 
 def make_storage() -> ObjectStorage:

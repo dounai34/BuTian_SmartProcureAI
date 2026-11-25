@@ -75,6 +75,9 @@ svg { vertical-align: middle; }
 .project-row:hover .project-delete, .project-delete:focus-visible { opacity: 1; }
 .project-trash { margin: 12px 0 0; }
 .trashed-project-name { min-width: 0; overflow-wrap: anywhere; }
+.trash-timing { margin: 6px 0 0; font-size: 12px; }
+.trash-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
+.trash-actions .el-button { margin-left: 0; }
 .content { min-width: 0; }
 .breadcrumb { display: flex; gap: 8px; align-items: center; color: var(--muted); overflow-wrap: anywhere; margin: 0 0 13px; font-size: 13px; }
 .breadcrumb span { color: #a1ad9e; }

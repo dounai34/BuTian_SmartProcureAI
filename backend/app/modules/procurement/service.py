@@ -3,14 +3,14 @@ from datetime import datetime, timezone
 from uuid import UUID
 
 from fastapi import HTTPException
-from sqlalchemy import update
+from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 
 from app.core.security import Actor
 from app.modules.accounts.project_roles import require_project_role
 from app.modules.audit.events import record_event
 from app.modules.procurement.models import (
-    Project, ProjectMember, Quotation, QuotationVersion, RequirementItem, RequirementVersion,
+    Project, ProjectMember, ProjectPurge, Quotation, QuotationVersion, RequirementItem, RequirementVersion,
 )
 from app.modules.procurement.repository import ProcurementRepository
 from app.modules.procurement.requirement_imports import draft_candidates, scoped_import
@@ -74,11 +74,14 @@ class ProcurementService:
             condition = Project.trashed_at.is_(None)
             timestamp = datetime.now(timezone.utc)
         else:
-            condition = Project.trashed_at.is_not(None)
+            pending = select(ProjectPurge.project_id).where(ProjectPurge.project_id == project_id)
+            condition = Project.trashed_at.is_not(None) & ~pending.exists()
             timestamp = None
         changed = self.session.execute(update(Project).where(Project.id == project_id, condition).values(trashed_at=timestamp))
         if changed.rowcount:
             self._commit(actor, 'PROJECT_TRASHED' if trashed else 'PROJECT_RESTORED', project, project_id)
+        elif not trashed and self.session.scalar(pending):
+            raise ProcurementConflict("项目已进入彻底删除流程，无法恢复")
 
     def create_project(self, body: ProjectCreate, actor: Actor, *, assign_demo_buyer: bool):
         project = Project(**body.model_dump(), organization_id=actor.organization_id)

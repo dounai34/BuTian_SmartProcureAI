@@ -14,7 +14,9 @@ from app.infra.database import make_engine
 from app.infra.object_store import StorageConfigurationError, make_storage
 from app.modules.documents.mineru import MinerU
 from app.modules.compliance.import_worker import process_import
+from app.modules.documents.materials import lock_project
 from app.modules.procurement.models import RequirementImport
+from app.modules.procurement.project_purge import purge_scheduler
 from app.modules.procurement.requirement_imports import PREFIX as REQUIREMENT_PREFIX
 from app.modules.documents.models import Attachment, ParseJob
 from app.modules.documents.parsers import PDF, ParseError, parse_mineru, parse_xlsx
@@ -30,6 +32,7 @@ logger = logging.getLogger(__name__)
 @dataclass(frozen=True)
 class Claim:
     attachment_id: UUID
+    project_id: UUID
     token: UUID
     provider_id: str | None
     attempts: int
@@ -48,7 +51,7 @@ def claim_next(engine) -> Claim | None:
     )
     with Session(engine) as db:
         row = db.execute(
-            select(ParseJob, Attachment).join(Attachment)
+            select(ParseJob, Attachment, Project.id).join(Attachment)
             .join(QuotationVersion, Attachment.quotation_version_id == QuotationVersion.id)
             .join(Quotation).join(Project)
             .where(*available, Attachment.trashed_at.is_(None), Project.trashed_at.is_(None))
@@ -56,7 +59,9 @@ def claim_next(engine) -> Claim | None:
         ).first()
         if row is None:
             return None
-        job, attachment = row
+        job, attachment, project_id = row
+        if not lock_project(db, project_id):
+            return None
         token = uuid4()
         count = db.execute(
             update(ParseJob).where(
@@ -72,7 +77,7 @@ def claim_next(engine) -> Claim | None:
         if count != 1:
             return None
         claim = Claim(
-            attachment.id, token, job.provider_id, job.attempts,
+            attachment.id, project_id, token, job.provider_id, job.attempts,
             job.deadline.replace(tzinfo=timezone.utc) if job.deadline.tzinfo is None else job.deadline,
             attachment.object_key, attachment.storage_backend, attachment.media_type,
         )
@@ -88,6 +93,16 @@ def finish(engine, claim: Claim, **changes):
             .values(lease_token=None, lease_until=None, **changes)
         )
         db.commit()
+
+
+def archive_parse_result(engine, storage, claim, archive):
+    with Session(engine) as db:
+        if lock_project(db, claim.project_id, include_trashed=True) and db.scalar(
+            select(ParseJob.attachment_id).where(
+                ParseJob.attachment_id == claim.attachment_id, ParseJob.lease_token == claim.token,
+            )
+        ):
+            storage.put(f"{claim.key}.mineru.zip", archive, "application/zip")
 
 
 def process_one(engine, storage, mineru: MinerU | None) -> bool:
@@ -113,7 +128,7 @@ def process_one(engine, storage, mineru: MinerU | None) -> bool:
                 return True
             payload, archive = result
             evidence, fields = parse_mineru(claim.attachment_id, payload)
-            storage.put(f"{claim.key}.mineru.zip", archive, "application/zip")
+            archive_parse_result(engine, storage, claim, archive)
         else:
             evidence, fields = parse_xlsx(claim.attachment_id, storage.get(claim.key, backend=claim.storage_backend))
 
@@ -149,7 +164,8 @@ def main():
     queue = TaskQueue(engine, "documents", settings.redis_url, settings.queue_namespace)
     storage = make_storage()
     token = os.getenv("MINERU_API_TOKEN", "").strip()
-    with queue.run(), httpx.Client(timeout=httpx.Timeout(45, connect=10), follow_redirects=False) as client:
+    with (queue.run(), purge_scheduler(engine, make_storage()),
+          httpx.Client(timeout=httpx.Timeout(45, connect=10), follow_redirects=False) as client):
         mineru = MinerU(token, client) if token else None
         logger.info("Quotation document worker started")
         while True:

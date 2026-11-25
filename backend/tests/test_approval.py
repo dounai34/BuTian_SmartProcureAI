@@ -272,6 +272,10 @@ def test_approval_report_audit_survive_restart_and_reject_stale_decisions(tmp_pa
         assert client.get(archived, params={"attachment_id": str(UUID(int=0))}, headers=approver).status_code == 404
         assert client.post(f"/api/v1/attachments/{attachment['id']}/restore").status_code == 204
         assert client.post(f"{base}/trash").status_code == 204
+        protected = next(row for row in client.get("/api/v1/projects/trash").raise_for_status().json()
+                         if row["id"] == project["id"])
+        assert protected["purge_at"] is None and protected["retention_reason"]
+        assert client.post(f"{base}/purge", json={"trashed_at": protected["trashed_at"]}).status_code == 409
         assert client.get(original, headers=buyer).status_code == 404
         assert client.get(f"{report_path}/download", headers=approver).status_code == 404
         assert client.get(archived, params=params, headers=approver).status_code == 404

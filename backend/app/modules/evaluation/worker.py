@@ -14,6 +14,7 @@ from app.modules.approval.checkpoints import approval_checkpointer
 from app.modules.approval.workflow import process_approval
 from app.modules.compliance.models import RiskRun
 from app.modules.compliance.retrieval import calculate_review
+from app.modules.documents.materials import lock_project
 from app.modules.evaluation.checkpoint_run import evaluation_lock, resume_evaluation
 from app.modules.evaluation.matcher import EvidenceMatcher
 from app.modules.evaluation.models import EvaluationRun
@@ -37,6 +38,8 @@ def claim_next(engine, model):
         run = session.scalar(select(model).join(Project).where(claimable, Project.trashed_at.is_(None))
                              .order_by(model.created_at).limit(1))
         if run is None:
+            return None
+        if not lock_project(session, run.project_id):
             return None
         token = uuid4()
         values = {

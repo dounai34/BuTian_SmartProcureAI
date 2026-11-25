@@ -9,7 +9,9 @@ from sqlalchemy.orm import Session
 
 from app.modules.compliance.import_models import PolicyImport
 from app.modules.compliance.imports import PREFIX
+from app.modules.documents.materials import lock_project
 from app.modules.documents.parsers import ParseError, parse_mineru
+from app.modules.procurement.models import Project, RequirementImport
 
 
 logger = logging.getLogger(__name__)
@@ -20,9 +22,16 @@ def process_import(engine, storage, mineru, *, model=PolicyImport, prefix=PREFIX
     available = (model.status.in_(("QUEUED", "SUBMITTED")), model.next_run_at <= now,
                  or_(model.lease_until.is_(None), model.lease_until <= now))
     with Session(engine) as db:
-        row = db.scalar(select(model).where(*available).order_by(model.next_run_at, model.id)
-                        .limit(1).with_for_update(skip_locked=True))
+        statement = select(model).where(*available).order_by(model.next_run_at, model.id).limit(1)
+        if model is RequirementImport:
+            statement = statement.join(Project).where(Project.trashed_at.is_(None))
+        else:
+            statement = statement.with_for_update(skip_locked=True)
+        row = db.scalar(statement)
         if not row:
+            return False
+        project_id = row.project_id if model is RequirementImport else None
+        if project_id is not None and not lock_project(db, project_id):
             return False
         token = uuid4()
         if not db.execute(update(model).where(model.id == row.id, *available)
@@ -49,7 +58,14 @@ def process_import(engine, storage, mineru, *, model=PolicyImport, prefix=PREFIX
                 evidence, _ = parse_mineru(run_id, result[0])
                 if not evidence:
                     raise ParseError("PDF 未提取到可校对的文字")
-                storage.put(key + ".mineru.zip", result[1], "application/zip", prefix=prefix)
+                if project_id is None:
+                    storage.put(key + ".mineru.zip", result[1], "application/zip", prefix=prefix)
+                else:
+                    with Session(engine) as db:
+                        if lock_project(db, project_id, include_trashed=True) and db.scalar(
+                            select(model.id).where(model.id == run_id, model.lease_token == token)
+                        ):
+                            storage.put(key + ".mineru.zip", result[1], "application/zip", prefix=prefix)
                 values.update(status="READY", excerpts=evidence, error=None)
     except (httpx.TransportError, httpx.HTTPStatusError) as exc:
         retryable = isinstance(exc, httpx.TransportError) or exc.response.status_code in {429, 500, 502, 503, 504}

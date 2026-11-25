@@ -201,6 +201,7 @@ def restore_attachment(attachment_id: UUID, db: DB, actor: User):
 @router.post("/attachments/{attachment_id}/retry", status_code=202)
 def retry(attachment_id: UUID, db: DB, actor: User):
     attachment, job = attachment_for(db, actor, attachment_id, buyer_only=True)
+    lock_materials(db, material_project(db, attachment.quotation_version_id))
     now = datetime.now(timezone.utc)
     result = db.execute(
         update(ParseJob)

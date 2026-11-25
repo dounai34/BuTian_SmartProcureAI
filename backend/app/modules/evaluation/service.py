@@ -184,6 +184,7 @@ class EvaluationService:
         return self._queue(project_id, snapshot)
 
     def review(self, source: EvaluationRun, body: ReviewBatch):
+        lock_materials(self.session, source.project_id)
         if source.status != "COMPLETED" or source.result is None:
             raise HTTPException(409, "请等待评估计算完成后再核验")
         snapshot = deepcopy(source.snapshot)
