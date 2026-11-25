@@ -141,6 +141,32 @@ svg { vertical-align: middle; }
 .form-row { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(145px,100%),1fr)); gap: 12px; }
 .item-form { min-width: 0; border: 1px solid var(--line); border-radius: 8px; padding: 12px; margin: 0 0 12px; }
 .dialog-actions { display: flex; justify-content: flex-end; margin-top: 18px; }
+.el-dialog.requirement-draft-dialog {
+  --el-dialog-margin-top: clamp(12px, 3vh, 28px);
+  display: flex;
+  flex-direction: column;
+  max-height: calc(100vh - 2 * var(--el-dialog-margin-top));
+  max-height: calc(100dvh - 2 * var(--el-dialog-margin-top));
+  margin-bottom: var(--el-dialog-margin-top);
+}
+.requirement-draft-dialog > .el-dialog__body,
+.requirement-draft-dialog .el-dialog__body > .el-form {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.requirement-draft-fields {
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+  padding-inline-end: 4px;
+}
+.requirement-draft-dialog .dialog-actions {
+  flex-shrink: 0;
+  border-top: 1px solid var(--line);
+  margin-top: 12px;
+  padding-top: 12px;
+}
 .login-shell { display: grid; grid-template-columns: 1.1fr 1fr; width: min(970px,calc(100% - 40px)); border: 1px solid #dce2d6; border-radius: 24px; overflow: hidden; margin: clamp(24px,10vh,124px) auto 36px; background: var(--surface); box-shadow: 0 20px 60px #1e39211a; }
 .login-story { position: relative; isolation: isolate; min-height: 474px; overflow: hidden; display: flex; flex-direction: column; justify-content: space-between; padding: 36px 40px 92px; background: radial-gradient(ellipse at bottom right,#366854,#143d32 68%); color: #f9f7e9; }
 .login-story .brand-mark { background: #dee9d4; color: #245441; }

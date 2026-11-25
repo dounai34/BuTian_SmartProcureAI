@@ -685,6 +685,7 @@ async function publish(version) {
   </el-dialog>
 
   <el-dialog :model-value="!!dialog" :title="dialogTitle" width="min(620px, 92vw)"
+    :class="{ 'requirement-draft-dialog': dialog === 'requirement' }"
     :close-on-click-modal="false" :close-on-press-escape="!busy" :show-close="!busy"
     @update:model-value="value => { if (!value) { dialog = ''; error = '' } }">
     <el-form v-if="form && dialog" label-position="top" @submit.prevent="save">
@@ -699,7 +700,7 @@ async function publish(version) {
         <p>将「{{ form.supplier }}」的报价 V{{ form.version.version }} 作废？历史报价和原件仍可查阅。</p>
         <el-form-item label="作废原因"><el-input v-model="form.reason" type="textarea" maxlength="1000" required /></el-form-item>
       </template>
-      <template v-else-if="dialog === 'requirement'">
+      <div v-else-if="dialog === 'requirement'" class="requirement-draft-fields">
         <el-form-item label="交付截止日期"><el-input v-model="form.due_date" type="date" required /></el-form-item>
         <p v-if="editingRequirement?.due_date_source && form.due_date !== editingRequirement.due_date" class="muted">
           修改截止日期后，新日期将不再引用原件中的日期。
@@ -751,7 +752,7 @@ async function publish(version) {
           </div>
         </fieldset>
         <el-button plain :disabled="form.items.length >= 100" @click="form.items.push(item())">添加需求项</el-button>
-      </template>
+      </div>
       <template v-else>
         <el-form-item v-if="dialog === 'quotation'" label="供应商主数据">
           <el-select v-model="form.supplier_id" clearable placeholder="选择已登记供应商，或手工填写名称">
