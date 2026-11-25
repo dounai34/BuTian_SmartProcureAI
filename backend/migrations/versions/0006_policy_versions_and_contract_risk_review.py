@@ -1,0 +1,107 @@
+"""policy versions and contract risk review"""
+
+from alembic import op
+import sqlalchemy as sa
+from pgvector.sqlalchemy import Vector
+
+
+revision = '0006'
+down_revision = '0005'
+branch_labels = None
+depends_on = None
+
+
+def upgrade() -> None:
+    if op.get_context().dialect.name == "postgresql":
+        op.execute("CREATE EXTENSION IF NOT EXISTS vector")
+
+    op.create_table('policy_version',
+    sa.Column('project_id', sa.Uuid(), nullable=False),
+    sa.Column('code', sa.String(length=40), nullable=False),
+    sa.Column('title', sa.String(length=120), nullable=False),
+    sa.Column('source', sa.String(length=300), nullable=False),
+    sa.Column('version', sa.Integer(), nullable=False),
+    sa.Column('effective_from', sa.Date(), nullable=False),
+    sa.Column('effective_until', sa.Date(), nullable=True),
+    sa.Column('created_by', sa.String(length=80), nullable=False),
+    sa.Column('published_at', sa.DateTime(timezone=True), nullable=True),
+    sa.Column('published_by', sa.String(length=80), nullable=True),
+    sa.Column('id', sa.Uuid(), nullable=False),
+    sa.ForeignKeyConstraint(['project_id'], ['procurement_project.id'], ),
+    sa.PrimaryKeyConstraint('id'),
+    sa.UniqueConstraint('project_id', 'code', 'version', name='uq_policy_revision')
+    )
+    op.create_index(op.f('ix_policy_version_project_id'), 'policy_version', ['project_id'], unique=False)
+    op.create_table('policy_clause',
+    sa.Column('policy_version_id', sa.Uuid(), nullable=False),
+    sa.Column('position', sa.Integer(), nullable=False),
+    sa.Column('number', sa.String(length=40), nullable=False),
+    sa.Column('title', sa.String(length=100), nullable=False),
+    sa.Column('text', sa.Text(), nullable=False),
+    sa.Column('id', sa.Uuid(), nullable=False),
+    sa.ForeignKeyConstraint(['policy_version_id'], ['policy_version.id'], ),
+    sa.PrimaryKeyConstraint('id'),
+    sa.UniqueConstraint('policy_version_id', 'number', name='uq_policy_clause_number')
+    )
+    op.create_index(op.f('ix_policy_clause_policy_version_id'), 'policy_clause', ['policy_version_id'], unique=False)
+    op.create_table('risk_review_run',
+    sa.Column('project_id', sa.Uuid(), nullable=False),
+    sa.Column('evaluation_run_id', sa.Uuid(), nullable=False),
+    sa.Column('created_by', sa.String(length=80), nullable=False),
+    sa.Column('created_at', sa.DateTime(timezone=True), server_default=sa.text('(CURRENT_TIMESTAMP)'), nullable=False),
+    sa.Column('snapshot_hash', sa.String(length=64), nullable=False),
+    sa.Column('snapshot', sa.JSON(), nullable=False),
+    sa.Column('status', sa.String(length=16), nullable=False),
+    sa.Column('lease_token', sa.Uuid(), nullable=True),
+    sa.Column('lease_until', sa.DateTime(timezone=True), nullable=True),
+    sa.Column('attempts', sa.Integer(), nullable=False),
+    sa.Column('result', sa.JSON(), nullable=True),
+    sa.Column('error', sa.String(length=300), nullable=True),
+    sa.Column('id', sa.Uuid(), nullable=False),
+    sa.ForeignKeyConstraint(['evaluation_run_id'], ['evaluation_run.id'], ),
+    sa.ForeignKeyConstraint(['project_id'], ['procurement_project.id'], ),
+    sa.PrimaryKeyConstraint('id')
+    )
+    op.create_index(op.f('ix_risk_review_run_project_id'), 'risk_review_run', ['project_id'], unique=False)
+    op.create_index(op.f('ix_risk_review_run_status'), 'risk_review_run', ['status'], unique=False)
+    op.create_table('policy_clause_embedding',
+    sa.Column('clause_id', sa.Uuid(), nullable=False),
+    sa.Column('profile', sa.String(length=64), nullable=False),
+    sa.Column('embedding', Vector(1024).with_variant(sa.JSON(), 'sqlite'), nullable=False),
+    sa.ForeignKeyConstraint(['clause_id'], ['policy_clause.id'], ),
+    sa.PrimaryKeyConstraint('clause_id', 'profile')
+    )
+    op.create_index(op.f('ix_policy_clause_embedding_profile'), 'policy_clause_embedding', ['profile'], unique=False)
+    op.create_table('risk_review_decision',
+    sa.Column('run_id', sa.Uuid(), nullable=False),
+    sa.Column('quotation_version_id', sa.Uuid(), nullable=False),
+    sa.Column('clause_id', sa.Uuid(), nullable=False),
+    sa.Column('verdict', sa.String(length=16), nullable=False),
+    sa.Column('evidence_ids', sa.JSON(), nullable=False),
+    sa.Column('note', sa.Text(), nullable=False),
+    sa.Column('reviewed_by', sa.String(length=80), nullable=False),
+    sa.Column('reviewed_at', sa.DateTime(timezone=True), nullable=False),
+    sa.Column('id', sa.Uuid(), nullable=False),
+    sa.ForeignKeyConstraint(['clause_id'], ['policy_clause.id'], ),
+    sa.ForeignKeyConstraint(['quotation_version_id'], ['quotation_version.id'], ),
+    sa.ForeignKeyConstraint(['run_id'], ['risk_review_run.id'], ),
+    sa.PrimaryKeyConstraint('id')
+    )
+    op.create_index(op.f('ix_risk_review_decision_run_id'), 'risk_review_decision', ['run_id'], unique=False)
+    # ### end Alembic commands ###
+
+
+def downgrade() -> None:
+    # ### commands auto generated by Alembic - please adjust! ###
+    op.drop_index(op.f('ix_risk_review_decision_run_id'), table_name='risk_review_decision')
+    op.drop_table('risk_review_decision')
+    op.drop_index(op.f('ix_policy_clause_embedding_profile'), table_name='policy_clause_embedding')
+    op.drop_table('policy_clause_embedding')
+    op.drop_index(op.f('ix_risk_review_run_status'), table_name='risk_review_run')
+    op.drop_index(op.f('ix_risk_review_run_project_id'), table_name='risk_review_run')
+    op.drop_table('risk_review_run')
+    op.drop_index(op.f('ix_policy_clause_policy_version_id'), table_name='policy_clause')
+    op.drop_table('policy_clause')
+    op.drop_index(op.f('ix_policy_version_project_id'), table_name='policy_version')
+    op.drop_table('policy_version')
+    # ### end Alembic commands ###

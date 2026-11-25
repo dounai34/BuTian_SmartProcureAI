@@ -1,0 +1,16 @@
+<component name="ProjectRunConfigurationManager">
+  <configuration default="false" name="SmartProcure API" type="PythonConfigurationType" factoryName="Python">
+    <option name="IS_MODULE_SDK" value="true" />
+    <option name="WORKING_DIRECTORY" value="$PROJECT_DIR$/backend" />
+    <option name="SCRIPT_NAME" value="$PROJECT_DIR$/backend/main.py" />
+    <option name="MODULE_MODE" value="false" />
+    <envs>
+      <env name="PYTHONUNBUFFERED" value="1" />
+      <env name="SMARTPROCURE_BUYER_KEY" value="local-buyer-demo" />
+      <env name="SMARTPROCURE_REQUESTER_KEY" value="local-requester-demo" />
+      <env name="SMARTPROCURE_APPROVER_KEY" value="local-approver-demo" />
+      <env name="SMARTPROCURE_ADMIN_KEY" value="local-admin-demo" />
+    </envs>
+    <method v="2" />
+  </configuration>
+</component>

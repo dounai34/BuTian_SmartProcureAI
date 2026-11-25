@@ -1,0 +1,95 @@
+services:
+  db:
+    image: pgvector/pgvector:pg17-bookworm
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: smartprocure
+      POSTGRES_USER: smartprocure
+      POSTGRES_PASSWORD: ${SMARTPROCURE_DB_PASSWORD:?请设置数据库密码}
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U smartprocure -d smartprocure"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+    volumes:
+      - database:/var/lib/postgresql/data
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+
+  migrate:
+    build: ./backend
+    environment: &backend_env
+      DATABASE_URL: postgresql+psycopg://smartprocure:${SMARTPROCURE_DB_PASSWORD}@db:5432/smartprocure
+      SMARTPROCURE_BUYER_KEY: ${SMARTPROCURE_BUYER_KEY:-}
+      SMARTPROCURE_ADMIN_KEY: ${SMARTPROCURE_ADMIN_KEY:-}
+      SMARTPROCURE_REDIS_URL: redis://redis:6379/0
+      SMARTPROCURE_REQUESTER_KEY: ${SMARTPROCURE_REQUESTER_KEY:-}
+      SMARTPROCURE_APPROVER_KEY: ${SMARTPROCURE_APPROVER_KEY:-}
+    command: ["alembic", "upgrade", "head"]
+    depends_on:
+      db:
+        condition: service_healthy
+
+  api:
+    restart: unless-stopped
+    build: ./backend
+    env_file:
+      - ./backend/.env
+    environment:
+      <<: *backend_env
+      MINERU_API_TOKEN: ""
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+  document-worker:
+    restart: unless-stopped
+    build: ./backend
+    env_file:
+      - ./backend/.env
+    environment:
+      <<: *backend_env
+    command: ["python", "-m", "app.modules.documents.worker"]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+  evaluation-worker:
+    restart: unless-stopped
+    build: ./backend
+    env_file:
+      - ./backend/.env
+    environment:
+      <<: *backend_env
+      MINERU_API_TOKEN: ""
+    command: ["python", "-m", "app.modules.evaluation.worker"]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+  monitoring:
+    restart: unless-stopped
+    profiles: ["alerts"]
+    build: ./backend
+    env_file:
+      - ./backend/.env
+    environment:
+      <<: *backend_env
+    command: ["python", "-m", "app.modules.operations.alerts"]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+  web:
+    restart: unless-stopped
+    build: ./frontend
+    ports:
+      - "127.0.0.1:80:80"
+    depends_on:
+      - api
+
+volumes:
+  database:
