@@ -9,13 +9,15 @@ from fastapi.responses import Response
 from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError
 
+from app.common.schemas import Contract
 from app.core.security import User
 from app.infra.database import DB
 from app.modules.audit.events import record_event
 from app.infra.object_store import OSS_BACKEND, StorageConfigurationError
-from app.modules.documents.models import Attachment, ParseJob
+from app.modules.documents.models import Attachment, AttachmentPurge, ParseJob
 from app.modules.documents.materials import MaterialPurpose, lock_materials, register_material, wake_returned_workflow
 from app.modules.documents.parsers import MAX_UPLOAD, PDF, ParseError, inspect_upload
+from app.modules.documents.purge import reference_reasons, utc_timestamp
 from app.modules.documents.upload import QuotationUpload
 from app.modules.operations.queue import enqueue
 from app.modules.procurement.models import Project, ProjectMember, Quotation, QuotationVersion
@@ -75,6 +77,13 @@ def view(attachment: Attachment, job: ParseJob):
     }
 
 
+def trash_view(attachment, job, pending, reason=None):
+    return {**view(attachment, job), "retention_reason": reason,
+            "trashed_at": utc_timestamp(attachment.trashed_at),
+            "purge_requested_at": utc_timestamp(pending.requested_at) if pending else None,
+            "purge_retry_at": utc_timestamp(pending.next_run_at) if pending and pending.attempts else None}
+
+
 @router.get("/quotation-versions/{version_id}/attachments")
 def list_attachments(version_id: UUID, db: DB, actor: User, trashed: bool = False):
     if db.scalar(authorized_versions(db, actor, buyer_only=trashed).where(QuotationVersion.id == version_id)) is None:
@@ -83,8 +92,13 @@ def list_attachments(version_id: UUID, db: DB, actor: User, trashed: bool = Fals
         select(Attachment, ParseJob).join(ParseJob)
         .where(Attachment.quotation_version_id == version_id, Attachment.trashed_at.is_not(None) if trashed else Attachment.trashed_at.is_(None))
         .order_by(Attachment.created_at, Attachment.id)
-    )
-    return [view(attachment, job) for attachment, job in rows]
+    ).all()
+    if not trashed or not rows:
+        return [view(attachment, job) for attachment, job in rows]
+    ids = [attachment.id for attachment, _ in rows]
+    reasons = reference_reasons(db, material_project(db, version_id), ids)
+    pending = {row.attachment_id: row for row in db.scalars(select(AttachmentPurge).where(AttachmentPurge.attachment_id.in_(ids)))}
+    return [trash_view(attachment, job, pending.get(attachment.id), reasons.get(str(attachment.id))) for attachment, job in rows]
 
 
 @router.post(
@@ -119,6 +133,8 @@ def upload(version_id: UUID, db: DB, actor: User, request: Request, file: Quotat
     )
     existing = db.execute(existing_query).first()
     if existing and existing[0].trashed_at is not None:
+        if db.get(AttachmentPurge, existing[0].id):
+            raise HTTPException(409, "相同文件正在永久删除，请稍后重新上传")
         raise HTTPException(409, "回收站中已有相同内容，请先恢复该附件")
     if existing and purpose and existing[0].purpose and purpose != existing[0].purpose:
         raise HTTPException(409, "同一文件已登记为其他用途，请使用独立材料")
@@ -181,6 +197,8 @@ def restore_attachment(attachment_id: UUID, db: DB, actor: User):
     attachment, _ = attachment_for(db, actor, attachment_id, include_trashed=True, buyer_only=True)
     project_id = material_project(db, attachment.quotation_version_id)
     lock_materials(db, project_id)
+    if db.get(AttachmentPurge, attachment_id):
+        raise HTTPException(409, "附件正在永久删除")
     restored = db.execute(
         update(Attachment)
         .where(Attachment.id == attachment_id, Attachment.trashed_at.is_not(None))
@@ -196,6 +214,33 @@ def restore_attachment(attachment_id: UUID, db: DB, actor: User):
             .values(next_run_at=now, deadline=now + timedelta(minutes=30))
         )
     db.commit()
+
+
+class AttachmentPurgeRequest(Contract):
+    trashed_at: datetime
+
+
+@router.post("/attachments/{attachment_id}/purge", status_code=202)
+def purge_attachment(attachment_id: UUID, body: AttachmentPurgeRequest, db: DB, actor: User):
+    attachment, _ = attachment_for(db, actor, attachment_id, include_trashed=True, buyer_only=True)
+    project_id = material_project(db, attachment.quotation_version_id)
+    lock_materials(db, project_id)
+    attachment, job = attachment_for(db, actor, attachment_id, include_trashed=True, buyer_only=True)
+    db.refresh(attachment)
+    if attachment.trashed_at is None or utc_timestamp(body.trashed_at) != utc_timestamp(attachment.trashed_at):
+        raise HTTPException(409, "附件回收状态已变化，请刷新列表")
+    reason = reference_reasons(db, project_id, [attachment_id]).get(str(attachment_id))
+    if reason:
+        raise HTTPException(409, reason)
+    pending = db.get(AttachmentPurge, attachment_id)
+    if pending is None:
+        now = datetime.now(timezone.utc)
+        pending = AttachmentPurge(attachment_id=attachment.id, requested_by=actor.name, requested_at=now, next_run_at=now)
+        db.add(pending)
+        db.flush()
+    result = trash_view(attachment, job, pending)
+    db.commit()
+    return result
 
 
 @router.post("/attachments/{attachment_id}/retry", status_code=202)

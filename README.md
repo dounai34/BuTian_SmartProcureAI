@@ -61,6 +61,8 @@ npm.cmd --prefix frontend run build
 
 ### 上传与解析报价附件
 
+在报价 V1 的附件对话框里打开 **查看回收站**，可选择 **永久删除**。文档 Worker 清理附件和独占的 OSS 原件，已生成的 PDF 解析归档也会清理。其他报价版本仍使用的对象会保留。评估、审查、审批或补件记录引用的附件在回收站显示保留原因，仍可恢复。清理过程中会显示状态，存储暂时不可用时由 Worker 重试。
+
 更新依赖和数据库后，运行 **SmartProcure API**，再单独运行 **SmartProcure Document Worker**。也可以从 `backend` 目录启动 Worker：
 
 ```powershell

@@ -68,6 +68,27 @@ async function setTrashed(file, trashed) {
   }
 }
 
+async function purge(file) {
+  if (mutating.value) return
+  try {
+    await ElMessageBox.confirm('永久删除「' + file.name + '」？确认后无法恢复。', '永久删除附件', {
+      confirmButtonText: '永久删除', cancelButtonText: '取消', type: 'warning',
+    })
+  } catch { return }
+  if (mutating.value) return
+  error.value = ''
+  uploadNotice.value = ''
+  mutating.value = true
+  try {
+    const pending = await request('/attachments/' + file.id + '/purge', props.accessKey, { trashed_at: file.trashed_at })
+    files.value = files.value.map(item => item.id === file.id ? pending : item)
+  } catch (cause) {
+    error.value = cause.message
+  } finally {
+    mutating.value = false
+  }
+}
+
 async function upload(event) {
   const input = event.target
   const file = input.files?.[0]
@@ -153,7 +174,8 @@ function locator(evidence) {
 
 onMounted(async () => {
   timer = setInterval(() => {
-    if (!showTrash.value && !mutating.value && files.value.some(file => ['QUEUED', 'SUBMITTED'].includes(file.status))) refresh()
+    if (mutating.value) return
+    if (files.value.some(file => showTrash.value ? file.purge_requested_at : ['QUEUED', 'SUBMITTED'].includes(file.status))) refresh()
   }, 2500)
   await refresh()
 })
@@ -190,7 +212,16 @@ onUnmounted(() => clearInterval(timer))
           </el-tag>
         </div>
         <div class="attachment-actions">
-          <el-button v-if="showTrash" text type="primary" :disabled="mutating" @click="setTrashed(file, false)">恢复附件</el-button>
+          <template v-if="showTrash">
+            <span v-if="file.purge_requested_at" class="muted" role="status">
+              {{ file.purge_retry_at ? '清理失败，等待重试' : '清理中' }}
+            </span>
+            <template v-else>
+              <el-button text type="primary" :disabled="mutating" @click="setTrashed(file, false)">恢复附件</el-button>
+              <el-button v-if="canUpload" text type="danger" :disabled="mutating || !!file.retention_reason"
+                @click="purge(file)">永久删除</el-button>
+            </template>
+          </template>
           <template v-else>
             <el-button text @click="original(file)">{{ file.media_type === 'application/pdf' ? '查看原件' : '下载原件' }}</el-button>
             <el-button v-if="canUpload" text type="danger" :disabled="mutating" @click="setTrashed(file, true)">移入回收站</el-button>
@@ -199,6 +230,7 @@ onUnmounted(() => clearInterval(timer))
       </div>
       <p v-if="!showTrash && file.error" class="error">{{ file.error }}</p>
       <p v-if="file.purpose" class="muted">{{ file.purpose === 'CONTRACT' ? '合同材料' : '报价材料' }}</p>
+      <p v-if="showTrash && file.retention_reason" class="muted">{{ file.retention_reason }}</p>
       <el-button v-if="canUpload && isCurrent && !showTrash && file.purpose !== 'CONTRACT' && parsedSummary(file)" plain :disabled="mutating" @click="confirmQuote(file)">确认生成新版报价</el-button>
       <el-button v-if="canUpload && !showTrash && file.status === 'FAILED'" plain :disabled="mutating" @click="retry(file)">重试解析</el-button>
       <dl v-if="!showTrash && file.fields.length" class="attachment-fields">
@@ -226,7 +258,7 @@ onUnmounted(() => clearInterval(timer))
 .attachment-upload label { font-weight: 700; }
 .upload-status { color: #1d4d92; background: #edf3ff; border-radius: 8px; padding: 8px 12px; overflow-wrap: anywhere; }
 .attachment-record { margin-top: 0; min-width: 0; }
-.attachment-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; }
+.attachment-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; }
 .attachment-record h3 { overflow-wrap: anywhere; }
 .attachment-fields { display: flex; gap: 22px; flex-wrap: wrap; margin: 12px 0; }
 .attachment-fields dt { color: #5d6e83; font-size: 13px; }

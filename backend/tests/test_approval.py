@@ -263,6 +263,12 @@ def test_approval_report_audit_survive_restart_and_reject_stale_decisions(tmp_pa
         archived = f"{task_path}/evidence/{evidence_id}/preview"
         params = {"attachment_id": attachment["id"]}
         assert client.post(f"/api/v1/attachments/{attachment['id']}/trash").status_code == 204
+        attachments_url = f"/api/v1/quotation-versions/{quotation_id}/attachments"
+        archived_attachment = next(row for row in client.get(attachments_url, params={"trashed": True}).raise_for_status().json()
+                                   if row["id"] == attachment["id"])
+        assert "审批" in archived_attachment["retention_reason"]
+        assert client.post(f"/api/v1/attachments/{attachment['id']}/purge",
+                           json={"trashed_at": archived_attachment["trashed_at"]}).status_code == 409
         assert client.get(original).status_code == 404
         preview = client.get(archived, params=params, headers=approver)
         assert preview.status_code == 200 and preview.json()["cell"] == "B1"

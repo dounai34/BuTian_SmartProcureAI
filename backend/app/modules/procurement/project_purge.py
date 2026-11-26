@@ -9,15 +9,15 @@ from sqlalchemy import delete, or_, select
 from sqlalchemy.orm import Session
 
 from app.core.security import Actor
-from app.infra.object_store import LEGACY_BACKEND, OSS_BACKEND, OSS_PREFIX
+from app.infra.object_store import OSS_BACKEND
 from app.modules.approval.checkpoints import approval_checkpointer
 from app.modules.approval.models import ApprovalTask
 from app.modules.audit.events import record_event
 from app.modules.audit.models import ProcurementEvent
 from app.modules.compliance.models import PolicyClause, PolicyEmbedding, PolicyVersion, RiskDecision, RiskRun
 from app.modules.documents.materials import lock_project
-from app.modules.documents.models import Attachment, ParseJob
-from app.modules.documents.parsers import PDF
+from app.modules.documents.models import Attachment, AttachmentPurge, ParseJob
+from app.modules.documents.purge import attachment_resources, process_attachment_purge, remove_object_if_unused
 from app.modules.evaluation.checkpoint_run import evaluation_lock
 from app.modules.evaluation.models import EvaluationRun
 from app.modules.operations.models import IdempotentWrite, OperationSample, TaskOutbox
@@ -131,10 +131,8 @@ def prepare(db, project, job, now):
         select(Attachment.storage_backend, Attachment.object_key, Attachment.media_type)
         .where(Attachment.quotation_version_id.in_(version_ids))
     ):
-        queue_object(backend, OSS_PREFIX if backend != LEGACY_BACKEND else "", key,
-                     reference_key=key, reference_backend=backend)
-        if media_type == PDF:
-            queue_object(OSS_BACKEND, OSS_PREFIX, key + ".mineru.zip", reference_key=key)
+        for resource in attachment_resources(backend, key, media_type):
+            resources[(resource["backend"], resource["prefix"], resource["key"])] = resource
     for key in db.scalars(select(RequirementImport.object_key).where(imports)):
         queue_object(OSS_BACKEND, REQUIREMENT_PREFIX, key)
         queue_object(OSS_BACKEND, REQUIREMENT_PREFIX, key + ".mineru.zip")
@@ -175,6 +173,7 @@ def prepare(db, project, job, now):
         (PolicyEmbedding, PolicyEmbedding.clause_id.in_(clause_ids)),
         (PolicyClause, PolicyClause.policy_version_id.in_(policy_ids)),
         (PolicyVersion, PolicyVersion.project_id == project_id),
+        (AttachmentPurge, AttachmentPurge.attachment_id.in_(attachment_ids)),
         (ParseJob, ParseJob.attachment_id.in_(attachment_ids)),
         (Attachment, Attachment.quotation_version_id.in_(version_ids)),
         (QuotationVersion, QuotationVersion.quotation_id.in_(quotation_ids)),
@@ -209,14 +208,8 @@ def remove_resource(engine, storage, resource):
                 saver.delete_thread("evaluation:" + resource["key"])
         return
 
-    if key := resource.get("reference_key"):
-        statement = select(Attachment.id).where(Attachment.object_key == key)
-        if backend := resource.get("reference_backend"):
-            statement = statement.where(Attachment.storage_backend == backend)
-        with Session(engine) as db:
-            if db.scalar(statement.limit(1)) is not None:
-                return
-    storage.remove(resource["key"], backend=resource["backend"], prefix=resource["prefix"])
+    with Session(engine) as db:
+        remove_object_if_unused(db, storage, resource)
 
 
 def process_one(engine, storage, now):
@@ -274,6 +267,9 @@ def run_maintenance(engine, storage, *, now=None, limit=30):
     enqueue_expired(engine, timestamp)
     for _ in range(limit):
         if not process_one(engine, storage, now or datetime.now(timezone.utc)):
+            break
+    for _ in range(limit):
+        if not process_attachment_purge(engine, storage, now or datetime.now(timezone.utc)):
             break
 
 

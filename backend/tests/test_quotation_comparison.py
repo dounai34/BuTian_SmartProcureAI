@@ -1,8 +1,10 @@
+from datetime import datetime, timezone
 from io import BytesIO
 
 from fastapi.testclient import TestClient
 from openpyxl import Workbook
 
+from app.modules.documents.purge import process_attachment_purge
 from app.modules.documents.worker import process_one
 from test_completion_features import instance
 
@@ -21,7 +23,7 @@ def make_quote_file(title, count, specification="工业版", unit="台", price=3
     return stream.getvalue()
 
 
-def test_item_comparison_and_confirmed_quotation_preserve_source(instance):
+def test_item_comparison_and_confirmed_quotation_preserve_source(instance, monkeypatch):
     with TestClient(instance, headers={"Authorization": "Bearer buyer"}) as client:
         def post(path, body=None, **options):
             return client.post("/api/v1" + path, json=body, **options).raise_for_status().json()
@@ -83,3 +85,21 @@ def test_item_comparison_and_confirmed_quotation_preserve_source(instance):
         line = next(field for field in copy["fields"] if field["key"] == "quote_lines")["rows"][0]
         preview = get("/evidence/" + line["evidence_id"] + "/preview", params={"attachment_id": copy["id"]})
         assert preview["cell"] == "A5"
+
+        removed_objects = []
+        monkeypatch.setattr(instance.state.storage, "remove", lambda key, **options: removed_objects.append(key))
+        old_url = "/api/v1/attachments/" + old["id"]
+        assert client.post(old_url + "/trash").status_code == 204
+        old_from_trash = get("/quotation-versions/" + a["id"] + "/attachments", params={"trashed": True})[0]
+        post("/attachments/" + old["id"] + "/purge", {"trashed_at": old_from_trash["trashed_at"]})
+        assert process_attachment_purge(instance.state.engine, instance.state.storage, datetime.now(timezone.utc))
+        assert not removed_objects
+        assert get("/quotation-versions/" + a["id"] + "/attachments", params={"trashed": True}) == []
+        assert client.get(f"/api/v1/attachments/{copy['id']}/original").status_code == 200
+
+        post(root + "/evaluation-runs", {})
+        copy_url = "/api/v1/attachments/" + copy["id"]
+        assert client.post(copy_url + "/trash").status_code == 204
+        pinned = get("/quotation-versions/" + updated["id"] + "/attachments", params={"trashed": True})[0]
+        assert "评估" in pinned["retention_reason"]
+        assert client.post(copy_url + "/purge", json={"trashed_at": pinned["trashed_at"]}).status_code == 409

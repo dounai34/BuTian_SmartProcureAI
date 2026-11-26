@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from io import BytesIO
 from tempfile import SpooledTemporaryFile
 from types import SimpleNamespace
@@ -17,6 +17,7 @@ from app.infra import object_store
 from app.main import create_app
 from app.modules.documents.mineru import MinerU
 from app.modules.documents.models import ParseJob
+from app.modules.documents.purge import process_attachment_purge
 from app.modules.documents.worker import process_one
 
 
@@ -27,6 +28,7 @@ def test_attachment_pipeline(tmp_path, monkeypatch):
     monkeypatch.delenv("MINIO_ENDPOINT", raising=False)
     command.upgrade(Config("alembic.ini"), "head")
     objects = {}
+    blocked_deletion = set()
 
     class FakeOSS:
         def __init__(self, config):
@@ -46,6 +48,12 @@ def test_attachment_pipeline(tmp_path, monkeypatch):
             if request.key not in objects:
                 raise FileNotFoundError(request.key)
             return SimpleNamespace(body=BytesIO(objects[request.key]))
+
+        def delete_object(self, request):
+            assert request.bucket == "unit-test-bucket"
+            if request.key in blocked_deletion:
+                raise PermissionError("simulated storage outage")
+            objects.pop(request.key, None)
 
     def reject_disk_spool(self):
         raise AssertionError("Upload should stay in memory")
@@ -188,3 +196,33 @@ def test_attachment_pipeline(tmp_path, monkeypatch):
         assert len(objects) == 3
         assert any(key.endswith(".mineru.zip") for key in objects)
         assert not (tmp_path / "objects").exists()
+
+        pdf_path = f"/api/v1/attachments/{pdf_id}"
+        purge_url = pdf_path + "/purge"
+        assert client.post(purge_url, headers=buyer, json={"trashed_at": datetime.now(timezone.utc).isoformat()}).status_code == 409
+        assert client.post(pdf_path + "/trash", headers=buyer).status_code == 204
+        [trashed_pdf] = client.get(f"{path}?trashed=true", headers=buyer).json()
+        payload = {"trashed_at": trashed_pdf["trashed_at"]}
+        assert client.post(purge_url, headers=requester, json=payload).status_code == 403
+        requested = client.post(purge_url, headers=buyer, json=payload)
+        assert requested.status_code == 202 and requested.json()["purge_requested_at"]
+        assert client.post(purge_url, headers=buyer, json=payload).json() == requested.json()
+        assert client.post(pdf_path + "/restore", headers=buyer).status_code == 409
+        assert client.post(path, headers=buyer, files={"file": ("quotation.pdf", pdf)}).status_code == 409
+
+        pdf_key = next(key for key, value in objects.items() if value == pdf)
+        blocked_deletion.add(pdf_key)
+        assert process_attachment_purge(app.state.engine, app.state.storage, datetime.now(timezone.utc))
+        [pending] = client.get(f"{path}?trashed=true", headers=buyer).json()
+        assert pending["purge_retry_at"] and pending["id"] == pdf_id
+        assert pdf_key + ".mineru.zip" not in objects and pdf_key in objects
+        assert client.post(pdf_path + "/restore", headers=buyer).status_code == 409
+        blocked_deletion.clear()
+        assert process_attachment_purge(app.state.engine, app.state.storage, datetime.now(timezone.utc) + timedelta(minutes=2))
+        assert pdf_key not in objects
+        assert client.get(f"{path}?trashed=true", headers=buyer).json() == []
+        assert client.post(pdf_path + "/restore", headers=buyer).status_code == 404
+        audit = client.get(f"/api/v1/projects/{project}/audit-events?action=ATTACHMENT_PURGED", headers=buyer)
+        assert [event["resource_id"] for event in audit.raise_for_status().json()] == [pdf_id]
+        repeated_pdf = client.post(path, headers=buyer, files={"file": ("quotation.pdf", pdf)}).raise_for_status().json()
+        assert repeated_pdf["id"] != pdf_id
